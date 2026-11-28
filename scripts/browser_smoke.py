@@ -46,6 +46,11 @@ with sync_playwright() as p:
     page.wait_for_selector('.metric-value',timeout=30_000)
     assert page.locator('.metric-value').all_text_contents()==['100.0%','66.1%','-33.9 pp','2']
     page.screenshot(path=str(out/'splitreplay-overview.png'),full_page=True)
+    page.evaluate("location.hash = 'constructor'")
+    page.wait_for_function("location.hash === '#overview'")
+    page.get_by_role('link', name='Skip to main content').focus()
+    page.keyboard.press('Enter')
+    assert page.evaluate("document.activeElement.id === 'main'")
     page.get_by_role('button',name='All findings').click()
     page.wait_for_selector('.overlap-item')
     assert page.locator('.detail h2').inner_text()=='Group overlap'
@@ -54,10 +59,21 @@ with sync_playwright() as p:
     assert page.locator('#findings table tbody tr').count()==2
     page.get_by_role('button',name='Evaluation',exact=True).click()
     assert 'GroupShuffleSplit' in page.locator('#code-snippet').inner_text()
+    assert page.get_by_role('heading', name='Class coverage').is_visible()
+    assert page.get_by_role('heading', name='Preprocessing diagnostics').is_visible()
+    page.evaluate('window.scrollTo(0, 0)')
+    page.screenshot(path=str(out/'splitreplay-evaluation.png'),full_page=True)
     page.get_by_role('button',name='Dataset',exact=True).click()
     assert page.locator('#dataset table tbody tr').count()==8
     page.get_by_role('button',name='New audit').click()
     page.wait_for_selector('dialog[open]')
+    page.locator('#group').select_option('label')
+    assert page.locator('#run').is_disabled()
+    assert 'different column' in page.locator('#validation-note').inner_text()
+    page.locator('#group').select_option('')
+    assert 'group / entity ID' in page.locator('#validation-note').inner_text()
+    page.locator('#group').select_option('subject_id')
+    assert page.locator('#run').is_enabled()
     page.screenshot(path=str(out/'splitreplay-config.png'))
     page.locator('#file').set_input_files({'name':'bad.csv','mimeType':'text/csv','buffer':b'a,b\n1,2'})
     page.wait_for_selector('#form-error:not([hidden])')
@@ -74,6 +90,9 @@ with sync_playwright() as p:
     page.set_viewport_size({'width':390,'height':844})
     page.screenshot(path=str(out/'splitreplay-mobile.png'),full_page=True)
     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+    assert page.locator('#overview .mobile-chart').is_visible()
+    assert not page.locator('#overview .bar-chart').is_visible()
+    assert page.evaluate("[...document.querySelectorAll('#overview .table-wrap')].every(el => el.scrollWidth <= el.clientWidth + 1)")
     assert not errors, errors
     print('Browser UI smoke passed: 4 views, filters, error state, upload, rerun, export, mobile layout; in-process API bridge.')
     browser.close()
