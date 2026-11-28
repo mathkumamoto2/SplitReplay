@@ -24,11 +24,14 @@ function buildAuditExport(report, dataset, scope, exportedAt) {
     ]);
     return summary;
   };
+  const repeated = report.repeated;
+  const stats = summary => Object.fromEntries(['accuracy', 'balanced_accuracy', 'macro_f1'].map(key => [key, pick(summary[key], ['mean', 'sample_sd', 'min', 'max'])]));
   return {
     ...envelope,
+    ...(repeated ? {repeated: {...pick(repeated, ['requested', 'completed', 'class_count', 'fixed_original']), skipped_count: repeated.skipped.length, summary: {original: stats(repeated.summary.original), alternative: stats(repeated.summary.alternative)}}} : {}),
     schema: {rows: report.schema.rows, column_count: report.schema.columns.length},
     config: {
-      ...pick(report.config, ['strategy', 'seed', 'test_fraction']),
+      ...pick(report.config, ['strategy', 'seed', 'test_fraction', 'repeats']),
       group_selected: Boolean(report.config.group),
       time_selected: Boolean(report.config.time),
       existing_split_selected: Boolean(report.config.split),

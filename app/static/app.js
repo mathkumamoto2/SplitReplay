@@ -99,7 +99,20 @@ function jointDiagnostics(partition) {
   ];
   return `<section class="panel spaced">${panelHead('Joint holdout boundary','Connected components stay together; test fraction is approximate')}<div class="table-wrap"><table><thead><tr><th>Diagnostic</th><th>Value</th></tr></thead><tbody>${rows.map(([label,value])=>`<tr><td>${esc(label)}</td><td>${esc(value)}</td></tr>`).join('')}</tbody></table></div></section>`;
 }
-function renderEvaluation(){const a=report.original,b=report.alternative,c=report.config;let snippet;if(c.strategy==='time'){snippet=`# Sort by timestamp; keep all equal timestamps on one side.\ntimes = pd.to_datetime(df[${JSON.stringify(c.time)}], utc=True)\n# Select a chronological cutoff before fitting any preprocessing.\ntrain = df[times < cutoff]\ntest = df[times >= cutoff]`;}else if(c.strategy==='group'){snippet=`from sklearn.model_selection import GroupShuffleSplit\n\ncv = GroupShuffleSplit(n_splits=1,\n    test_size=${c.test_fraction}, random_state=${c.seed})\ntrain, test = next(cv.split(X, y,\n    groups=df[${JSON.stringify(c.group)}]))\n# Fit preprocessing and estimator only on train.`;}else if(c.strategy==='joint'){snippet=`from app.audit import _fingerprints\nfrom app.partition import joint_holdout\n\n# X contains the original feature columns only.\ntrain, test, details = joint_holdout(\n    df[${JSON.stringify(c.group)}], _fingerprints(X), y,\n    seed=${c.seed}, test_fraction=${c.test_fraction})\n# Fit preprocessing and estimator only on train.`;}else{snippet=`from sklearn.model_selection import GroupShuffleSplit\nfrom app.audit import _fingerprints\n\n# X contains the original feature columns only.\nfingerprints = _fingerprints(X)\ncv = GroupShuffleSplit(n_splits=1,\n    test_size=${c.test_fraction}, random_state=${c.seed})\ntrain, test = next(cv.split(X, y, groups=fingerprints))`;}$('evaluation-content').innerHTML=`<div class="grid-main"><section class="panel">${panelHead('Model performance',esc(report.model))}${chart()}</section><section class="panel">${panelHead('Run details','Metrics calculated from each held-out test set')}<div class="table-wrap"><table><thead><tr><th>Metric</th><th>Original</th><th>Comparison</th></tr></thead><tbody>${[['Accuracy','accuracy'],['Balanced accuracy','balanced_accuracy'],['Macro F1','macro_f1'],['Train rows','train_rows'],['Test rows','test_rows']].map(([label,key])=>`<tr><td>${label}</td><td class="num">${key.endsWith('rows')?fmt(a[key]):pct(a[key])}</td><td class="num">${key.endsWith('rows')?fmt(b[key]):pct(b[key])}</td></tr>`).join('')}</tbody></table></div></section></div>${evaluationDiagnostics(a,b)}${jointDiagnostics(b.partition)}<section class="panel spaced">${panelHead('Reproduce the split','Illustrative Python excerpt; use the exported report for the exact configuration')}<div class="panel-body"><pre class="code" id="code-snippet">${esc(snippet)}</pre><button class="button secondary small copy-code" id="copy-code">Copy snippet</button></div></section><section class="panel spaced">${panelHead('Evaluation limitations','Read before making claims')}<ul class="limitations">${report.limitations.map(l=>`<li>${esc(l)}</li>`).join('')}</ul></section>`;}
+function repeatedDiagnostics(repeated) {
+  if (!repeated) return '';
+  const labels = [['Accuracy', 'accuracy'], ['Balanced accuracy', 'balanced_accuracy'], ['Macro F1', 'macro_f1']];
+  const formatStats = stats => [pct(stats.mean), stats.sample_sd === null ? '—' : pct(stats.sample_sd), pct(stats.min) + ' – ' + pct(stats.max)];
+  const rows = labels.flatMap(([label, key]) => ['original', 'alternative'].map(side =>
+    `<tr><td>${label}</td><td>${side === 'original' ? 'Original' : 'Comparison'}</td>${formatStats(repeated.summary[side][key]).map(value => `<td class="num">${value}</td>`).join('')}</tr>`)).join('');
+  const seeds = repeated.runs.map(run => esc(run.seed)).join(', ');
+  const skipped = repeated.skipped.map(run => esc(run.seed)).join(', ');
+  return `<section class="panel spaced">${panelHead('Repeated holdouts', `${fmt(repeated.completed)} / ${fmt(repeated.requested)} paired evaluations completed · ${fmt(repeated.class_count)} classes in both partitions of every completed split`)}
+    <div class="table-wrap"><table><thead><tr><th>Metric</th><th>Protocol</th><th>Mean</th><th>Sample SD</th><th>Range</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="panel-body"><p>Completed seeds: ${seeds}.${skipped ? ` Skipped seeds (invalid partition or training): ${skipped}.` : ''}</p>
+    <p>${repeated.fixed_original ? 'The supplied original split is fixed across runs. ' : ''}Holdouts reuse observations; these descriptive statistics are not confidence intervals or causal leakage estimates.</p></div></section>`;
+}
+function renderEvaluation(){const a=report.original,b=report.alternative,c=report.config;let snippet;if(c.strategy==='time'){snippet=`# Sort by timestamp; keep all equal timestamps on one side.\ntimes = pd.to_datetime(df[${JSON.stringify(c.time)}], utc=True)\n# Select a chronological cutoff before fitting any preprocessing.\ntrain = df[times < cutoff]\ntest = df[times >= cutoff]`;}else if(c.strategy==='group'){snippet=`from sklearn.model_selection import GroupShuffleSplit\n\ncv = GroupShuffleSplit(n_splits=1,\n    test_size=${c.test_fraction}, random_state=${c.seed})\ntrain, test = next(cv.split(X, y,\n    groups=df[${JSON.stringify(c.group)}]))\n# Fit preprocessing and estimator only on train.`;}else if(c.strategy==='joint'){snippet=`from app.audit import _fingerprints\nfrom app.partition import joint_holdout\n\n# X contains the original feature columns only.\ntrain, test, details = joint_holdout(\n    df[${JSON.stringify(c.group)}], _fingerprints(X), y,\n    seed=${c.seed}, test_fraction=${c.test_fraction})\n# Fit preprocessing and estimator only on train.`;}else{snippet=`from sklearn.model_selection import GroupShuffleSplit\nfrom app.audit import _fingerprints\n\n# X contains the original feature columns only.\nfingerprints = _fingerprints(X)\ncv = GroupShuffleSplit(n_splits=1,\n    test_size=${c.test_fraction}, random_state=${c.seed})\ntrain, test = next(cv.split(X, y, groups=fingerprints))`;}$('evaluation-content').innerHTML=`<div class="grid-main"><section class="panel">${panelHead('Model performance',esc(report.model))}${chart()}</section><section class="panel">${panelHead('Run details','Metrics calculated from each held-out test set')}<div class="table-wrap"><table><thead><tr><th>Metric</th><th>Original</th><th>Comparison</th></tr></thead><tbody>${[['Accuracy','accuracy'],['Balanced accuracy','balanced_accuracy'],['Macro F1','macro_f1'],['Train rows','train_rows'],['Test rows','test_rows']].map(([label,key])=>`<tr><td>${label}</td><td class="num">${key.endsWith('rows')?fmt(a[key]):pct(a[key])}</td><td class="num">${key.endsWith('rows')?fmt(b[key]):pct(b[key])}</td></tr>`).join('')}</tbody></table></div></section></div>${evaluationDiagnostics(a,b)}${jointDiagnostics(b.partition)}${repeatedDiagnostics(report.repeated)}<section class="panel spaced">${panelHead('Reproduce the split','Illustrative Python excerpt; use the exported report for the exact configuration')}<div class="panel-body"><pre class="code" id="code-snippet">${esc(snippet)}</pre><button class="button secondary small copy-code" id="copy-code">Copy snippet</button></div></section><section class="panel spaced">${panelHead('Evaluation limitations','Read before making claims')}<ul class="limitations">${report.limitations.map(l=>`<li>${esc(l)}</li>`).join('')}</ul></section>`;}
 function renderDataset(){const c=report.config;const roles=Object.fromEntries([['target','Target'],['group','Group ID'],['time','Timestamp'],['split','Partition']].filter(([key])=>c[key]).map(([key,name])=>[c[key],name]));$('dataset-content').innerHTML=`<div class="summary">${metric('Rows',fmt(report.schema.rows),'Data observations','database')}${metric('Columns',fmt(report.schema.columns.length),'Original CSV columns','grid')}${metric('Features',fmt(report.features.length),'Candidate model inputs','chart')}${metric('Missing cells',fmt(report.schema.columns.reduce((a,c)=>a+c.missing,0)),'Across all columns','info')}</div><section class="panel">${panelHead('Column schema',esc(currentName))}<div class="table-wrap"><table><thead><tr><th>Column</th><th>Role</th><th>Type</th><th>Unique</th><th>Missing</th></tr></thead><tbody>${report.schema.columns.map(col=>`<tr><td class="mono">${esc(col.name)}</td><td>${esc(Object.hasOwn(roles,col.name)?roles[col.name]:'Feature')}</td><td>${esc(col.kind)}</td><td class="num">${fmt(col.unique)}</td><td class="num">${fmt(col.missing)}</td></tr>`).join('')}</tbody></table></div></section>`;}
 function show(view) {
   currentView = Object.hasOwn(pageInfo, view) ? view : 'overview';
@@ -139,7 +152,7 @@ async function request(path, data) {
 
 function formData() {
   const data = new FormData();
-  for (const key of [...roleKeys, 'strategy', 'seed']) data.append(key, $(key).value);
+  for (const key of [...roleKeys, 'strategy', 'seed', 'repeats']) data.append(key, $(key).value);
   data.append('test_fraction', $('fraction').value);
   if (pendingFile) data.append('file', pendingFile);
   return data;
@@ -154,6 +167,9 @@ function validateConfiguration() {
     message = 'Choose a group / entity ID for unseen-group or joint comparison.';
   } else if (schemaReady && $('strategy').value === 'time' && !$('time').value) {
     message = 'Choose a timestamp for future-observation comparison.';
+  }
+  if (!message && $('strategy').value === 'time' && $('repeats').value !== '1') {
+    message = 'Chronological holdout requires one evaluation; seeds do not change its cutoff.';
   }
   $('validation-note').textContent = message;
   $('validation-note').hidden = !message;
@@ -226,6 +242,7 @@ function useDemo() {
   $('schema-status').textContent = 'Included synthetic EEG-style dataset selected.';
   options(demoColumns, {target: 'label', group: 'subject_id'});
   $('strategy').value = 'group';
+  $('repeats').value = '1';
   $('form-error').hidden = true;
   validateConfiguration();
 }
@@ -239,7 +256,7 @@ $('config-dialog').addEventListener('cancel', event => {
   if (busy) event.preventDefault();
 });
 $('config-dialog').addEventListener('close', () => { uploadGeneration++; });
-for (const key of [...roleKeys, 'strategy']) $(key).addEventListener('change', validateConfiguration);
+for (const key of [...roleKeys, 'strategy', 'repeats']) $(key).addEventListener('change', validateConfiguration);
 
 $('file').addEventListener('change', async () => {
   const file = $('file').files[0];

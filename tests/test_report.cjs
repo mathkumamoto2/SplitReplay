@@ -60,3 +60,16 @@ test('aggregate export supports non-joint audits and rejects invalid scope', () 
   assert.ok(!('partition' in output.alternative));
   assert.throws(() => buildAuditExport(report, secret, 'unknown', at), /Unknown report scope/);
 });
+
+test('aggregate repeated statistics do not export run details or unknown fields', () => {
+  const stat = {mean: .8, sample_sd: null, min: .8, max: .8, unknown: secret};
+  const summary = {accuracy: stat, balanced_accuracy: stat, macro_f1: stat, unknown: secret};
+  const repeated = {requested: 3, completed: 1, class_count: 2, fixed_original: true,
+    skipped: [{seed: 5, reason: secret}, {seed: 6, reason: secret}],
+    runs: [{secret}], summary: {original: summary, alternative: summary}, unknown: secret};
+  const output = buildAuditExport({...report, repeated}, secret, 'aggregate', at);
+  assert.equal(output.repeated.skipped_count, 2);
+  assert.equal(output.repeated.summary.original.accuracy.sample_sd, null);
+  assert.ok(!JSON.stringify(output).includes(secret));
+  assert.ok(!('runs' in output.repeated));
+});
