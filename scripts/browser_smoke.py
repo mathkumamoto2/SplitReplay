@@ -42,6 +42,14 @@ def check_http(base_url: str) -> bytes:
         audit.raise_for_status()
         assert audit.json()['alternative']['evidence']['group_overlap'] == 0
         assert audit.headers['cache-control'] == 'no-store'
+        joint = client.post('/api/audit', files=files, data={
+            'target': 'label', 'group': 'subject_id', 'strategy': 'joint',
+        })
+        joint.raise_for_status()
+        alternative = joint.json()['alternative']
+        assert alternative['evidence']['group_overlap'] == 0
+        assert alternative['evidence']['duplicate_patterns'] == 0
+        assert alternative['partition']['component_count'] == 48
         bad = client.post('/api/schema', files={'file': ('bad.csv', b'a,b\n1,2', 'text/csv')})
         assert bad.status_code == 422
         # Iterable content exercises a real chunked HTTP upload without Content-Length.
@@ -127,6 +135,11 @@ def check_workspace(page: Page, sample_csv: bytes, out: Path) -> None:
     expect(page.locator('#schema-status')).to_contain_text('1,404 rows', timeout=30_000)
     expect(page.locator('#form-error')).to_be_hidden()
     expect(page.locator('#run')).to_be_enabled()
+    page.locator('#strategy').select_option('joint')
+    page.locator('#group').select_option('')
+    expect(page.locator('#run')).to_be_disabled()
+    page.locator('#group').select_option('subject_id')
+    expect(page.locator('#run')).to_be_enabled()
     page.get_by_role('button',name='Run audit').click()
     expect(page.locator('#audit-id')).to_have_text(re.compile(r'^RUN-\d+$'), timeout=30_000)
     expect(page.locator('#notice-text')).to_contain_text('Audit complete')
@@ -134,6 +147,12 @@ def check_workspace(page: Page, sample_csv: bytes, out: Path) -> None:
         page.get_by_role('button',name='Export report').click()
     downloaded=json.loads(Path(d.value.path()).read_text())
     assert downloaded['dataset']=='sample.csv' and downloaded['alternative']['evidence']['group_overlap']==0
+    assert downloaded['alternative']['evidence']['duplicate_patterns'] == 0
+    assert downloaded['alternative']['partition']['component_count'] == 48
+    page.get_by_role('button', name='Evaluation', exact=True).click()
+    expect(page.get_by_role('heading', name='Joint holdout boundary')).to_be_visible()
+    expect(page.locator('#code-snippet')).to_contain_text('joint_holdout')
+    page.get_by_role('button', name='Overview', exact=True).click()
     page.set_viewport_size({'width':390,'height':844})
     page.screenshot(path=str(out/'splitreplay-mobile.png'),full_page=True)
     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
