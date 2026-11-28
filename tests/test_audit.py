@@ -80,3 +80,52 @@ def test_api_and_csv_upload():
     assert r.json()['alternative']['evidence']['group_overlap']==0
     assert client.post('/api/audit',data={'target':'unknown'}).status_code==422
     assert client.post('/api/schema',files={'file':('bad.csv',b'a,b\n1,2','text/csv')}).status_code==422
+
+
+def test_exact_fingerprints_preserve_numeric_precision_and_missing_semantics():
+    from app.audit import _fingerprints
+
+    frame = pd.DataFrame({
+        'numeric': ['-0', '0.0', '1e0', '1.00', '9007199254740992.0',
+                    '9007199254740993.0', 'inf', None, '2', '2'],
+        'category': ['A', 'A', 'A', 'A', 'A', 'A', 'NA', 'NA', ' ', None],
+    })
+    ids = _fingerprints(frame)
+    assert ids[0] == ids[1]
+    assert ids[2] == ids[3]
+    assert ids[4] != ids[5]
+    assert ids[6] == ids[7]
+    assert ids[8] == ids[9]
+    assert len(set(ids)) == 6
+    np.testing.assert_array_equal(ids, _fingerprints(frame))
+
+
+def test_group_holdout_reports_residual_duplicates_and_preserves_ids():
+    df = pd.DataFrame({
+        'entity': np.repeat(['001', '1', '002', '2'], 10),
+        'target': [0, 1] * 20,
+        'feature': np.tile(np.arange(10), 4),
+        'partition': ['train', 'test', 'test', 'train', 'train',
+                      'test', 'test', 'train', 'train', 'test'] * 4,
+    })
+    result = audit(df, target='target', group='entity', split='partition')
+    assert result['original']['evidence']['group_overlap'] == 4
+    assert result['original']['evidence']['group_examples'] == ['001', '002', '1', '2']
+    assert result['alternative']['evidence']['group_overlap'] == 0
+    assert result['alternative']['evidence']['duplicate_test_rows'] == 10
+    finding = next(f for f in result['findings'] if f['id'] == 'DUP-01')
+    assert finding['remaining'] == 10
+    assert result['fingerprint_method'] == 'exact-normalized-v1'
+
+
+def test_equal_timestamps_are_violations_in_original_not_chronological_holdout():
+    df = pd.DataFrame({
+        'timestamp': np.repeat(pd.date_range('2025-01-01', periods=4, tz='UTC').astype(str), 10),
+        'label': [0, 1] * 20,
+        'x': np.arange(40),
+        'partition': ['train', 'test', 'test', 'train'] * 10,
+    })
+    result = audit(df, target='label', time='timestamp', split='partition', strategy='time')
+    assert result['original']['evidence']['time_violations'] == 20
+    assert result['alternative']['evidence']['time_violations'] == 0
+    assert result['alternative']['test_rows'] == 10

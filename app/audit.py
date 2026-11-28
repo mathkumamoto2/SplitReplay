@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 from typing import Any
 
 import numpy as np
@@ -43,14 +44,42 @@ def schema(df: pd.DataFrame) -> dict[str, Any]:
     return {'rows': len(df), 'columns': [{'name': str(c), 'kind': 'Numeric' if _numeric_column(df[c]) else 'Categorical', 'missing': int(df[c].isna().sum()), 'unique': int(df[c].nunique())} for c in df.columns]}
 
 
-def _fingerprints(x: pd.DataFrame) -> np.ndarray:
-    return pd.util.hash_pandas_object(x, index=False).to_numpy()
+def _fingerprints(features: pd.DataFrame) -> np.ndarray:
+    """Assign exact equivalence IDs under the documented audit normalization.
+
+    Encode each column independently before comparing rows. Decimal preserves
+    CSV numeric precision; dictionary equality resolves hash collisions instead
+    of treating a fixed-width hash as proof of equality.
+    """
+    codes = np.empty(features.shape, dtype=np.int32)
+    for position, (_, column) in enumerate(features.items()):
+        numeric = _numeric_column(column)
+        missing = missing_values(column).to_numpy()
+        vocabulary: dict[Decimal | str | None, int] = {}
+        for row, (value, absent) in enumerate(zip(column, missing)):
+            key: Decimal | str | None
+            if absent:
+                key = None
+            elif numeric:
+                number = Decimal(int(value)) if isinstance(value, (bool, np.bool_)) else Decimal(str(value))
+                key = number if number.is_finite() else None
+            else:
+                key = str(value)
+            codes[row, position] = vocabulary.setdefault(key, len(vocabulary))
+
+    # Each row is a vector of exact per-column IDs. Bytes are an internal
+    # equality key, not an exported digest or a privacy-preserving identifier.
+    patterns: dict[bytes, int] = {}
+    return np.fromiter(
+        (patterns.setdefault(row.tobytes(), len(patterns)) for row in codes),
+        dtype=np.int64, count=len(features),
+    )
 
 
 def _evidence(train: np.ndarray, test: np.ndarray, hashes: np.ndarray, group: pd.Series | None, timestamps: pd.Series | None) -> dict[str, Any]:
     common = set(hashes[train]).intersection(hashes[test])
     matching = np.isin(hashes[test], list(common))
-    result = {'duplicate_patterns': len(common), 'duplicate_test_rows': int(matching.sum()), 'duplicate_examples': [int(i)+1 for i in test[matching][:8]], 'group_overlap': None, 'group_examples': [], 'group_test_count': None, 'group_exposed_rows': None, 'time_violations': None}
+    result = {'duplicate_patterns': len(common), 'duplicate_test_rows': int(matching.sum()), 'duplicate_examples': [int(i)+1 for i in np.sort(test[matching])[:8]], 'group_overlap': None, 'group_examples': [], 'group_test_count': None, 'group_exposed_rows': None, 'time_violations': None}
     if group is not None:
         train_groups = set(group.iloc[train]); test_groups = set(group.iloc[test]); overlap = train_groups & test_groups
         result.update(group_overlap=len(overlap), group_examples=sorted(overlap)[:8], group_test_count=len(test_groups), group_exposed_rows=int(group.iloc[test].isin(overlap).sum()))
@@ -113,7 +142,7 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
         x[c] = x[c].map(lambda v: str(v) if pd.notna(v) else np.nan)
     if not len(x.columns) or not x.notna().any().any():
         raise AuditError('At least one nonempty model feature is required.')
-    hashes = _fingerprints(x)
+    hashes = _fingerprints(raw_features)
     indices = np.arange(len(df))
     try:
         if split:
@@ -152,8 +181,8 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
     findings = []
     if groups is not None:
         findings.append({'id':'GRP-01','title':'Group overlap','severity':('critical' if strategy=='group' else 'review') if a['group_overlap'] else 'clear','count':a['group_overlap'],'unit':'shared groups','description':'The same group occurs in both partitions. This compromises evaluation on unseen groups.','action':'Use GroupShuffleSplit or StratifiedGroupKFold with the entity identifier.','examples':a['group_examples'],'remaining':b['group_overlap']})
-    findings.append({'id':'DUP-01','title':'Cross-split duplicate features','severity':'high' if a['duplicate_patterns'] else 'clear','count':a['duplicate_test_rows'],'unit':'matching test rows','description':'Identical feature fingerprints occur on both sides of the split. Repeated observations may inflate performance; confirm whether repetition is legitimate.','action':'Group identical feature fingerprints before splitting; review duplicates rather than deleting blindly.','examples':a['duplicate_examples'],'remaining':b['duplicate_test_rows']})
+    findings.append({'id':'DUP-01','title':'Cross-split duplicate features','severity':'high' if a['duplicate_patterns'] else 'clear','count':a['duplicate_test_rows'],'unit':'matching test rows','description':'Equal feature patterns under audit normalization occur on both sides of the split. Repeated observations may inflate performance; confirm whether repetition is legitimate.','action':'Group identical feature fingerprints before splitting; review duplicates rather than deleting blindly.','examples':a['duplicate_examples'],'remaining':b['duplicate_test_rows']})
     if times is not None:
         findings.append({'id':'TIM-01','title':'Temporal overlap','severity':('high' if strategy=='time' else 'review') if a['time_violations'] else 'clear','count':a['time_violations'],'unit':'test rows at/before train end','description':'Test timestamps are not strictly after the training period. This matters when deployment predicts future observations.','action':'Use a chronological holdout; add an embargo if windows overlap across the boundary.','examples':[],'remaining':b['time_violations']})
     findings.append({'id':'TGT-01','title':'Target proxy candidates','severity':'review' if candidates else 'clear','count':len(candidates),'unit':'candidate features','description':'Low-cardinality features nearly determine the label. Association is not proof of leakage; check when each feature becomes available.','action':'Review feature provenance and prediction-time availability. Exclude only confirmed post-outcome features.','examples':[c['column'] for c in candidates],'remaining':None})
-    return {'schema':schema(df),'config':{'target':target,'group':group,'time':time,'split':split,'strategy':strategy,'seed':seed,'test_fraction':test_fraction},'model':'Random forest · 80 trees','original':{'name':baseline_name,**original,'evidence':a},'alternative':{'name':alternative_name,**alternative,'evidence':b},'findings':findings,'target_candidates':candidates,'features':list(x.columns),'limitations':['The models use different test sets; a score gap is not a causal estimate of leakage.','A single split is exploratory. Repeat seeds or use grouped cross-validation for robust estimates.','Each pipeline infers feature types from training only; invalid numeric values become missing, and entirely unusable training columns are excluded. See preprocessing details for each split.','Target proxy screening is heuristic and does not cover all forms of target leakage.','The alternative split mitigates only its selected constraint; remaining overlaps are reported.','Exact fingerprints do not detect near duplicates or overlapping signal windows.']}
+    return {'schema':schema(df),'config':{'target':target,'group':group,'time':time,'split':split,'strategy':strategy,'seed':seed,'test_fraction':test_fraction},'model':'Random forest · 80 trees','original':{'name':baseline_name,**original,'evidence':a},'alternative':{'name':alternative_name,**alternative,'evidence':b},'findings':findings,'target_candidates':candidates,'fingerprint_method':'exact-normalized-v1','features':list(x.columns),'limitations':['The models use different test sets; a score gap is not a causal estimate of leakage.','A single split is exploratory. Repeat seeds or use grouped cross-validation for robust estimates.','Each pipeline infers feature types from training only; invalid numeric values become missing, and entirely unusable training columns are excluded. See preprocessing details for each split.','Target proxy screening is heuristic and does not cover all forms of target leakage.','The alternative split mitigates only its selected constraint; remaining overlaps are reported.','Exact fingerprints use dataset-wide audit normalization: numeric decimal equality, categorical text equality, and a shared missing token. They are not fitted model inputs and do not detect near duplicates or overlapping signal windows.']}
