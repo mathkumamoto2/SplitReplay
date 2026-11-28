@@ -16,7 +16,8 @@ jobs:
       - run: python -m pytest -q
       - run: node --check app/static/app.js
   browser:
-    runs-on: ubuntu-latest
+    # Playwright 1.57 supports Ubuntu 24.04, not the 26.04 ubuntu-latest image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: test
     steps:
