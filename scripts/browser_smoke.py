@@ -4,12 +4,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 import httpx
 from fastapi.testclient import TestClient
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -24,7 +25,12 @@ def check_http(base_url: str) -> bytes:
         assert health.json() == {'status': 'ok'}
         response = client.get('/')
         response.raise_for_status()
-        assert "script-src 'self'" in response.headers['content-security-policy']
+        directives = {
+            parts[0]: parts[1:]
+            for directive in response.headers['content-security-policy'].split(';')
+            if (parts := directive.split())
+        }
+        assert directives['script-src'] == ["'self'"], directives['script-src']
         sample = client.get('/api/demo.csv')
         sample.raise_for_status()
         csv = sample.content
@@ -85,7 +91,7 @@ def check_workspace(page: Page, sample_csv: bytes, out: Path) -> None:
     assert page.locator('.metric-value').all_text_contents()==['100.0%','66.1%','-33.9 pp','2']
     page.screenshot(path=str(out/'splitreplay-overview.png'),full_page=True)
     page.evaluate("location.hash = 'constructor'")
-    page.wait_for_function("location.hash === '#overview'")
+    expect(page).to_have_url(re.compile(r'#overview$'))
     page.get_by_role('link', name='Skip to main content').focus()
     page.keyboard.press('Enter')
     assert page.evaluate("document.activeElement.id === 'main'")
@@ -117,10 +123,13 @@ def check_workspace(page: Page, sample_csv: bytes, out: Path) -> None:
     page.wait_for_selector('#form-error:not([hidden])')
     assert page.locator('#run').is_disabled()
     page.locator('#file').set_input_files({'name':'sample.csv','mimeType':'text/csv','buffer':sample_csv})
-    page.wait_for_function("document.querySelector('#schema-status').textContent.includes('1,404 rows')")
+    # String predicates can invoke eval, which the production CSP forbids.
+    expect(page.locator('#schema-status')).to_contain_text('1,404 rows', timeout=30_000)
+    expect(page.locator('#form-error')).to_be_hidden()
+    expect(page.locator('#run')).to_be_enabled()
     page.get_by_role('button',name='Run audit').click()
-    page.wait_for_function("document.querySelector('#audit-id').textContent.startsWith('RUN-')")
-    assert 'Audit complete' in page.locator('#notice-text').inner_text()
+    expect(page.locator('#audit-id')).to_have_text(re.compile(r'^RUN-\d+$'), timeout=30_000)
+    expect(page.locator('#notice-text')).to_contain_text('Audit complete')
     with page.expect_download() as d:
         page.get_by_role('button',name='Export report').click()
     downloaded=json.loads(Path(d.value.path()).read_text())
