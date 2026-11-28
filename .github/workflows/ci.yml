@@ -14,7 +14,8 @@ jobs:
           cache: pip
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
-      - run: node --check app/static/app.js
+      - run: node --check app/static/app.js && node --check app/static/report.js
+      - run: node --test tests/test_report.cjs
   browser:
     # Playwright 1.57 supports Ubuntu 24.04, not the 26.04 ubuntu-latest image.
     runs-on: ubuntu-24.04

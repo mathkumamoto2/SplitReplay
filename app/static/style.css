@@ -42,3 +42,4 @@
   #overview th, #overview td { padding: 10px 9px; overflow-wrap: anywhere; }
   #overview .comparison-cell { font-size: 11px; gap: 3px; }
 }
+.export-body{gap:14px}.export-option{border:1px solid var(--line);border-radius:var(--radius);padding:14px;display:grid;gap:7px}.export-option h3{font-size:13px;font-weight:650}.export-option .button{justify-self:start;white-space:normal;text-align:left}.export-body .dialog-actions{margin-top:0;justify-content:flex-end}

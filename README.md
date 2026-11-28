@@ -24,7 +24,7 @@ python3 -m venv .venv
 .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open **http://127.0.0.1:8000**. The default synthetic EEG-style dataset is evaluated at startup in the UI. Select New audit to upload a CSV, choose column roles and a comparison strategy. Export the report as JSON. Example: select `subject_id` as group and `label` as target. No real EEG or patient records are included.
+Open **http://127.0.0.1:8000**. The default synthetic EEG-style dataset is evaluated at startup in the UI. Select New audit to upload a CSV, choose column roles and a comparison strategy. Export a full audit or an aggregate report as JSON. Example: select `subject_id` as group and `label` as target. No real EEG or patient records are included.
 
 CSV: UTF-8, 40–20,000 rows, 2–80 unique columns, up to 8 MiB; classification target with 2–20 classes and no missing labels. Optional existing split column must contain `train` and `test`. Empty or whitespace-only values are missing; nonempty identifiers are preserved verbatim (including leading zeros). Column names must be trimmed, unique, and at most 128 characters; fields are limited to 16,384 characters. Numeric feature values are inferred from each training partition only, categorical features are bounded by one-hot encoder category count. Datetimes should be ISO 8601. Every class must appear in both partitions for each comparison. If a split omits a class, change the seed, fraction, or grouping.
 
@@ -36,12 +36,23 @@ CSV: UTF-8, 40–20,000 rows, 2–80 unique columns, up to 8 MiB; classification
 - English dashboard with findings filters, evidence drill-down, overlap map, code excerpt, schema and JSON report export.
 - Deterministic, evidence-based remediation text (no LLM API).
 
+## Report export
+
+The export dialog offers two scopes, both generated in the browser without another API request:
+
+- **Full audit** (`splitreplay-audit.json`): complete audit response, file name, configuration, metrics, evidence samples, preprocessing diagnostics and limitations. May contain sensitive identifiers. Raw CSV rows are not included as records.
+- **Aggregate** (`splitreplay-aggregate.json`): explicitly selected metrics, overlap counts, split parameters, joint partition diagnostics, findings and actions. Omits file and column names, group identifiers, class labels, row references and detailed preprocessing. This is not anonymization; aggregate statistics can still reveal information. Not sufficient to reproduce the original run.
+
+Both include `report_version: 1`, a scope and an export timestamp. No external AI integration or telemetry is used. The browser regression exercises both downloads, checks the same-origin CSP and checks for external HTTP(S) browser requests in the tested workflow. These checks do not establish that every possible deployment is private.
+
 ## Test
 
 ```bash
 python -m pip install -r requirements-dev.txt
 python -m pytest -q
-node --check app/static/app.js # optional JS syntax check
+node --check app/static/app.js
+node --check app/static/report.js
+node --test tests/test_report.cjs
 ```
 
 To exercise the workspace with Chromium, install the browser test dependencies:
@@ -61,7 +72,7 @@ docker build -t splitreplay .
 docker run --rm -p 127.0.0.1:8000:8000 splitreplay
 ```
 
-Docker configuration is provided but not built in the authoring environment. The app admits at most two concurrent POST requests per process, caps the raw request body at 8 MiB plus multipart overhead, and rejects uploads that exceed 30 seconds. These are application-level safeguards, not an internet-facing rate limiter. Before exposing to the internet, enforce independent request-body size and rate limits at an ingress, require authentication if using sensitive data, review dependencies and logs, and use a trusted TLS-enabled host. Local mode is the default. Files are processed transiently by the app server; temporary upload spooling can occur. No persistent dataset storage, analytics or external LLM transfer is implemented. Exports can include group identifiers and column names. Do not upload sensitive data to an untrusted deployment.
+Docker configuration is provided but not built in the authoring environment. The app admits at most two concurrent POST requests per process, caps the raw request body at 8 MiB plus multipart overhead, and rejects uploads that exceed 30 seconds. These are application-level safeguards, not an internet-facing rate limiter. Before exposing to the internet, enforce independent request-body size and rate limits at an ingress, require authentication if using sensitive data, review dependencies and logs, and use a trusted TLS-enabled host. Local mode is the default. Files are processed transiently by the app server; temporary upload spooling can occur. No persistent dataset storage, analytics or external LLM transfer is implemented. Full exports can include group identifiers, class labels, column names, filenames and row references. Review all exports before sharing. Do not upload sensitive data to an untrusted deployment.
 
 ## GitHub setup
 
