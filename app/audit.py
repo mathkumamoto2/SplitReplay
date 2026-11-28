@@ -12,6 +12,7 @@ from sklearn.model_selection import GroupShuffleSplit, train_test_split
 from .dataset import AuditError, MAX_BYTES, load_csv, missing_values, validate_shape
 
 from .evaluation import MODEL_SEED, evaluate_split
+from .partition import joint_holdout
 
 SEED = MODEL_SEED
 
@@ -112,7 +113,7 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
     columns = [c for c in (target, group, time, split) if c]
     if not target or any(c not in df for c in columns) or len(set(columns)) != len(columns):
         raise AuditError('Select distinct, existing columns for each role.')
-    if not .15 <= test_fraction <= .4 or not 0 <= seed <= 2**32-1 or strategy not in {'group','time','duplicate'}:
+    if not .15 <= test_fraction <= .4 or not 0 <= seed <= 2**32-1 or strategy not in {'group','time','duplicate','joint'}:
         raise AuditError('Invalid split strategy, seed, or test fraction.')
     df = df.reset_index(drop=True)
     if missing_values(df[target]).any():
@@ -144,6 +145,7 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
         raise AuditError('At least one nonempty model feature is required.')
     hashes = _fingerprints(raw_features)
     indices = np.arange(len(df))
+    partition = None
     try:
         if split:
             s = df[split].astype(str).str.strip().str.lower()
@@ -163,6 +165,13 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
             boundary = unique_times.iloc[max(1, min(len(unique_times)-1, math.floor(len(unique_times)*(1-test_fraction))))]
             safe_train, safe_test = indices[times < boundary], indices[times >= boundary]
             alternative_name = 'Chronological holdout'
+        elif strategy == 'joint':
+            if groups is None:
+                raise AuditError('Joint holdout requires a group / entity ID.')
+            safe_train, safe_test, partition = joint_holdout(
+                groups, hashes, y, seed=seed, test_fraction=test_fraction,
+            )
+            alternative_name = 'Joint group + fingerprint holdout'
         else:
             units = groups if strategy == 'group' else hashes
             if units is None or len(set(units)) < 2:
@@ -171,18 +180,22 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
             alternative_name = 'Group-held-out split' if strategy == 'group' else 'Fingerprint-held-out split'
         a = _evidence(train,test,hashes,groups,times)
         b = _evidence(safe_train,safe_test,hashes,groups,times)
+        if strategy == 'joint' and (b['group_overlap'] or b['duplicate_patterns']):
+            raise RuntimeError('Joint holdout invariant violated.')
         original = evaluate_split(raw_features, y, train, test, name=baseline_name)
         alternative = evaluate_split(raw_features, y, safe_train, safe_test, name=alternative_name)
     except AuditError:
         raise
     except ValueError as exc:
         raise AuditError('Cannot fit the selected split. Check class counts, feature values, and group sizes.') from exc
+    if partition is not None:
+        alternative['partition'] = partition
     candidates = _target_candidates(x,y)
     findings = []
     if groups is not None:
-        findings.append({'id':'GRP-01','title':'Group overlap','severity':('critical' if strategy=='group' else 'review') if a['group_overlap'] else 'clear','count':a['group_overlap'],'unit':'shared groups','description':'The same group occurs in both partitions. This compromises evaluation on unseen groups.','action':'Use GroupShuffleSplit or StratifiedGroupKFold with the entity identifier.','examples':a['group_examples'],'remaining':b['group_overlap']})
+        findings.append({'id':'GRP-01','title':'Group overlap','severity':('critical' if strategy in {'group', 'joint'} else 'review') if a['group_overlap'] else 'clear','count':a['group_overlap'],'unit':'shared groups','description':'The same group occurs in both partitions. This compromises evaluation on unseen groups.','action':'Use GroupShuffleSplit or StratifiedGroupKFold with the entity identifier.','examples':a['group_examples'],'remaining':b['group_overlap']})
     findings.append({'id':'DUP-01','title':'Cross-split duplicate features','severity':'high' if a['duplicate_patterns'] else 'clear','count':a['duplicate_test_rows'],'unit':'matching test rows','description':'Equal feature patterns under audit normalization occur on both sides of the split. Repeated observations may inflate performance; confirm whether repetition is legitimate.','action':'Group identical feature fingerprints before splitting; review duplicates rather than deleting blindly.','examples':a['duplicate_examples'],'remaining':b['duplicate_test_rows']})
     if times is not None:
         findings.append({'id':'TIM-01','title':'Temporal overlap','severity':('high' if strategy=='time' else 'review') if a['time_violations'] else 'clear','count':a['time_violations'],'unit':'test rows at/before train end','description':'Test timestamps are not strictly after the training period. This matters when deployment predicts future observations.','action':'Use a chronological holdout; add an embargo if windows overlap across the boundary.','examples':[],'remaining':b['time_violations']})
     findings.append({'id':'TGT-01','title':'Target proxy candidates','severity':'review' if candidates else 'clear','count':len(candidates),'unit':'candidate features','description':'Low-cardinality features nearly determine the label. Association is not proof of leakage; check when each feature becomes available.','action':'Review feature provenance and prediction-time availability. Exclude only confirmed post-outcome features.','examples':[c['column'] for c in candidates],'remaining':None})
-    return {'schema':schema(df),'config':{'target':target,'group':group,'time':time,'split':split,'strategy':strategy,'seed':seed,'test_fraction':test_fraction},'model':'Random forest · 80 trees','original':{'name':baseline_name,**original,'evidence':a},'alternative':{'name':alternative_name,**alternative,'evidence':b},'findings':findings,'target_candidates':candidates,'fingerprint_method':'exact-normalized-v1','features':list(x.columns),'limitations':['The models use different test sets; a score gap is not a causal estimate of leakage.','A single split is exploratory. Repeat seeds or use grouped cross-validation for robust estimates.','Each pipeline infers feature types from training only; invalid numeric values become missing, and entirely unusable training columns are excluded. See preprocessing details for each split.','Target proxy screening is heuristic and does not cover all forms of target leakage.','The alternative split mitigates only its selected constraint; remaining overlaps are reported.','Exact fingerprints use dataset-wide audit normalization: numeric decimal equality, categorical text equality, and a shared missing token. They are not fitted model inputs and do not detect near duplicates or overlapping signal windows.']}
+    return {'schema':schema(df),'config':{'target':target,'group':group,'time':time,'split':split,'strategy':strategy,'seed':seed,'test_fraction':test_fraction},'model':'Random forest · 80 trees','original':{'name':baseline_name,**original,'evidence':a},'alternative':{'name':alternative_name,**alternative,'evidence':b},'findings':findings,'target_candidates':candidates,'fingerprint_method':'exact-normalized-v1','features':list(x.columns),'limitations':['The models use different test sets; a score gap is not a causal estimate of leakage.','A single split is exploratory. Repeat seeds or use grouped cross-validation for robust estimates.','Each pipeline infers feature types from training only; invalid numeric values become missing, and entirely unusable training columns are excluded. See preprocessing details for each split.','Target proxy screening is heuristic and does not cover all forms of target leakage.','The alternative split enforces its selected boundary (both entity and exact fingerprint for joint holdout); remaining overlaps are reported.',*(['Joint holdout searches bounded seeded component prefixes for class coverage and a test-row fraction near the request. It does not prove optimality, enforce time or near-duplicate boundaries, or guarantee the requested fraction.'] if partition is not None else []),'Exact fingerprints use dataset-wide audit normalization: numeric decimal equality, categorical text equality, and a shared missing token. They are not fitted model inputs and do not detect near duplicates or overlapping signal windows.']}
