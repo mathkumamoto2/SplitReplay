@@ -1,9 +1,7 @@
 """Bounded, reproducible classification split audits. No external data transfer."""
 from __future__ import annotations
 
-import io
 import math
-import csv
 from typing import Any
 
 import numpy as np
@@ -16,42 +14,9 @@ from sklearn.model_selection import GroupShuffleSplit, train_test_split
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder
 
-MAX_BYTES = 8 * 1024 * 1024
-MAX_ROWS = 20_000
-MAX_COLS = 80
+from .dataset import AuditError, MAX_BYTES, load_csv, missing_values, validate_shape
+
 SEED = 42
-
-class AuditError(ValueError):
-    """A user-correctable dataset or configuration error."""
-
-
-def load_csv(content: bytes) -> pd.DataFrame:
-    if not content or len(content) > MAX_BYTES:
-        raise AuditError('Upload a CSV no larger than 8 MiB.')
-    try:
-        text = content.decode('utf-8-sig')
-        reader = csv.reader(io.StringIO(text, newline=''), strict=True)
-        header = next(reader)
-        if not header or any(not c.strip() for c in header) or len(set(header)) != len(header):
-            raise AuditError('Column names must be nonempty and unique.')
-        if len(header) > MAX_COLS:
-            raise AuditError(f'Use at most {MAX_COLS} columns.')
-        rows = []
-        for row in reader:
-            if not row:
-                continue
-            if len(row) != len(header):
-                raise AuditError('Every CSV row must have the same number of fields as the header.')
-            rows.append(row)
-            if len(rows) > MAX_ROWS:
-                raise AuditError(f'Use at most {MAX_ROWS:,} rows.')
-        # Keep identifiers and labels as text (e.g. '001' is not '1').
-        df = pd.DataFrame(rows, columns=header).replace('', np.nan)
-    except (UnicodeError, csv.Error, pd.errors.ParserError, pd.errors.EmptyDataError, StopIteration) as exc:
-        raise AuditError('The file must be a valid UTF-8 CSV with a header.') from exc
-    if len(df) > MAX_ROWS or len(df) < 40 or len(df.columns) < 2:
-        raise AuditError('Use 40–20,000 rows and at least two columns.')
-    return df
 
 
 def demo_data() -> pd.DataFrame:
@@ -133,20 +98,19 @@ def _target_candidates(x: pd.DataFrame, y: pd.Series) -> list[dict[str, Any]]:
 
 
 def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', split: str = '', strategy: str = 'group', seed: int = SEED, test_fraction: float = .25) -> dict[str, Any]:
-    if not 40 <= len(df) <= MAX_ROWS or not 2 <= len(df.columns) <= MAX_COLS or not df.columns.is_unique:
-        raise AuditError('Dataset dimensions or column names are invalid.')
+    validate_shape(df)
     columns = [c for c in (target, group, time, split) if c]
     if not target or any(c not in df for c in columns) or len(set(columns)) != len(columns):
         raise AuditError('Select distinct, existing columns for each role.')
     if not .15 <= test_fraction <= .4 or not 0 <= seed <= 2**32-1 or strategy not in {'group','time','duplicate'}:
         raise AuditError('Invalid split strategy, seed, or test fraction.')
     df = df.reset_index(drop=True)
-    if df[target].isna().any():
+    if missing_values(df[target]).any():
         raise AuditError('Target values must not be missing.')
     y = df[target].astype(str)
     if not 2 <= y.nunique() <= 20 or y.value_counts().min() < 2:
         raise AuditError('Classification only: select 2–20 classes with at least two rows each.')
-    if group and df[group].isna().any():
+    if group and missing_values(df[group]).any():
         raise AuditError('Group IDs must not be missing.')
     groups = df[group].astype(str) if group else None
     times = None
