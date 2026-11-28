@@ -61,12 +61,13 @@ def run_audit(
     strategy: str = Form('group'),
     seed: int = Form(42),
     test_fraction: float = Form(.25),
+    repeats: int = Form(1),
 ):
     try:
         frame = read_upload(file) if file is not None else demo_data()
         return audit(
             frame, target=target, group=group, time=time, split=split,
-            strategy=strategy, seed=seed, test_fraction=test_fraction,
+            strategy=strategy, seed=seed, test_fraction=test_fraction, repeats=repeats,
         )
     except AuditError as exc:
         raise HTTPException(422, str(exc)) from exc

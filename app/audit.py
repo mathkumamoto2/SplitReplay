@@ -13,6 +13,7 @@ from .dataset import AuditError, MAX_BYTES, load_csv, missing_values, validate_s
 
 from .evaluation import MODEL_SEED, evaluate_split
 from .partition import joint_holdout
+from .repeated import repeated_holdouts
 
 SEED = MODEL_SEED
 
@@ -108,13 +109,17 @@ def _target_candidates(x: pd.DataFrame, y: pd.Series) -> list[dict[str, Any]]:
     return suspects
 
 
-def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', split: str = '', strategy: str = 'group', seed: int = SEED, test_fraction: float = .25) -> dict[str, Any]:
+def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', split: str = '', strategy: str = 'group', seed: int = SEED, test_fraction: float = .25, repeats: int = 1) -> dict[str, Any]:
     validate_shape(df)
     columns = [c for c in (target, group, time, split) if c]
     if not target or any(c not in df for c in columns) or len(set(columns)) != len(columns):
         raise AuditError('Select distinct, existing columns for each role.')
     if not .15 <= test_fraction <= .4 or not 0 <= seed <= 2**32-1 or strategy not in {'group','time','duplicate','joint'}:
         raise AuditError('Invalid split strategy, seed, or test fraction.')
+    if type(repeats) is not int or repeats not in {1, 3, 5}:
+        raise AuditError('Choose 1, 3, or 5 holdouts.')
+    if repeats > 1 and strategy == 'time':
+        raise AuditError('Repeated seeds do not change a chronological cutoff. Choose one holdout.')
     df = df.reset_index(drop=True)
     if missing_values(df[target]).any():
         raise AuditError('Target values must not be missing.')
@@ -145,8 +150,8 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
         raise AuditError('At least one nonempty model feature is required.')
     hashes = _fingerprints(raw_features)
     indices = np.arange(len(df))
-    partition = None
-    try:
+    def select_splits(seed: int):
+        partition = None
         if split:
             s = df[split].astype(str).str.strip().str.lower()
             if not s.isin(['train','test']).all():
@@ -178,6 +183,10 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
                 raise AuditError('Choose a group column with at least two distinct values, or duplicate holdout.')
             safe_train, safe_test = next(GroupShuffleSplit(n_splits=1, test_size=test_fraction, random_state=seed).split(x,y,groups=units))
             alternative_name = 'Group-held-out split' if strategy == 'group' else 'Fingerprint-held-out split'
+        return train, test, safe_train, safe_test, baseline_name, alternative_name, partition
+
+    try:
+        train, test, safe_train, safe_test, baseline_name, alternative_name, partition = select_splits(seed)
         a = _evidence(train,test,hashes,groups,times)
         b = _evidence(safe_train,safe_test,hashes,groups,times)
         if strategy == 'joint' and (b['group_overlap'] or b['duplicate_patterns']):
@@ -190,6 +199,24 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
         raise AuditError('Cannot fit the selected split. Check class counts, feature values, and group sizes.') from exc
     if partition is not None:
         alternative['partition'] = partition
+
+    def evaluate_repeat(next_seed: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        try:
+            tr, te, safe_tr, safe_te, base_name, alt_name, _ = select_splits(next_seed)
+            if strategy == 'joint':
+                evidence = _evidence(safe_tr, safe_te, hashes, groups, times)
+                if evidence['group_overlap'] or evidence['duplicate_patterns']:
+                    raise RuntimeError('Joint holdout invariant violated.')
+            baseline = original if split else evaluate_split(raw_features, y, tr, te, name=base_name)
+            comparison = evaluate_split(raw_features, y, safe_tr, safe_te, name=alt_name)
+            return baseline, comparison
+        except ValueError as exc:
+            raise AuditError('Invalid repeated partition or training data.') from exc
+
+    repeated = repeated_holdouts(
+        seed=seed, repeats=repeats, class_count=int(y.nunique()), fixed_original=bool(split),
+        original=original, alternative=alternative, evaluate=evaluate_repeat,
+    ) if repeats > 1 else None
     candidates = _target_candidates(x,y)
     findings = []
     if groups is not None:
@@ -198,4 +225,4 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
     if times is not None:
         findings.append({'id':'TIM-01','title':'Temporal overlap','severity':('high' if strategy=='time' else 'review') if a['time_violations'] else 'clear','count':a['time_violations'],'unit':'test rows at/before train end','description':'Test timestamps are not strictly after the training period. This matters when deployment predicts future observations.','action':'Use a chronological holdout; add an embargo if windows overlap across the boundary.','examples':[],'remaining':b['time_violations']})
     findings.append({'id':'TGT-01','title':'Target proxy candidates','severity':'review' if candidates else 'clear','count':len(candidates),'unit':'candidate features','description':'Low-cardinality features nearly determine the label. Association is not proof of leakage; check when each feature becomes available.','action':'Review feature provenance and prediction-time availability. Exclude only confirmed post-outcome features.','examples':[c['column'] for c in candidates],'remaining':None})
-    return {'schema':schema(df),'config':{'target':target,'group':group,'time':time,'split':split,'strategy':strategy,'seed':seed,'test_fraction':test_fraction},'model':'Random forest · 80 trees','original':{'name':baseline_name,**original,'evidence':a},'alternative':{'name':alternative_name,**alternative,'evidence':b},'findings':findings,'target_candidates':candidates,'fingerprint_method':'exact-normalized-v1','features':list(x.columns),'limitations':['The models use different test sets; a score gap is not a causal estimate of leakage.','A single split is exploratory. Repeat seeds or use grouped cross-validation for robust estimates.','Each pipeline infers feature types from training only; invalid numeric values become missing, and entirely unusable training columns are excluded. See preprocessing details for each split.','Target proxy screening is heuristic and does not cover all forms of target leakage.','The alternative split enforces its selected boundary (both entity and exact fingerprint for joint holdout); remaining overlaps are reported.',*(['Joint holdout searches bounded seeded component prefixes for class coverage and a test-row fraction near the request. It does not prove optimality, enforce time or near-duplicate boundaries, or guarantee the requested fraction.'] if partition is not None else []),'Exact fingerprints use dataset-wide audit normalization: numeric decimal equality, categorical text equality, and a shared missing token. They are not fitted model inputs and do not detect near duplicates or overlapping signal windows.']}
+    return {'schema':schema(df),'config':{'target':target,'group':group,'time':time,'split':split,'strategy':strategy,'seed':seed,'test_fraction':test_fraction,'repeats':repeats},'model':'Random forest · 80 trees','original':{'name':baseline_name,**original,'evidence':a},'alternative':{'name':alternative_name,**alternative,'evidence':b},'findings':findings,'target_candidates':candidates,'fingerprint_method':'exact-normalized-v1','features':list(x.columns),**({'repeated': repeated} if repeated is not None else {}),'limitations':['The models use different test sets; a score gap is not a causal estimate of leakage.',*(['Repeated holdouts reuse observations and are not independent. Sample SD and range describe split variability, not confidence intervals. Failed additional seeds are excluded; successful runs may be selective. Model randomness is fixed. A supplied existing split stays fixed.'] if repeated is not None else ['A single split is exploratory. Repeat seeds or use grouped cross-validation for robust estimates.']),'Each pipeline infers feature types from training only; invalid numeric values become missing, and entirely unusable training columns are excluded. See preprocessing details for each split.','Target proxy screening is heuristic and does not cover all forms of target leakage.','The alternative split enforces its selected boundary (both entity and exact fingerprint for joint holdout); remaining overlaps are reported.',*(['Joint holdout searches bounded seeded component prefixes for class coverage and a test-row fraction near the request. It does not prove optimality, enforce time or near-duplicate boundaries, or guarantee the requested fraction.'] if partition is not None else []),'Exact fingerprints use dataset-wide audit normalization: numeric decimal equality, categorical text equality, and a shared missing token. They are not fitted model inputs and do not detect near duplicates or overlapping signal windows.']}
