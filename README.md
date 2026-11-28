@@ -44,9 +44,15 @@ python -m pytest -q
 node --check app/static/app.js # optional JS syntax check
 ```
 
-For an optional browser-rendering smoke test, install `playwright`, install Chromium (`python -m playwright install chromium`), and run `python scripts/browser_smoke.py`. This test uses a FastAPI TestClient transport bridge rather than live HTTP navigation.
+To exercise the workspace with Chromium, install the browser test dependencies:
 
-CI workflow is included. The delivered source was tested on Python 3.13 with the pinned direct dependencies; Docker and GitHub Actions must still be checked in their actual environments.
+```bash
+python -m pip install -r requirements-browser.txt
+python -m playwright install chromium
+python scripts/browser_smoke.py
+```
+
+The default smoke test uses an in-process FastAPI transport bridge. With Uvicorn running, use `python scripts/browser_smoke.py --url http://127.0.0.1:8000` to test actual HTTP and browser navigation. Add `--http-only` for the HTTP API checks when Chromium navigation is unavailable. GitHub Actions runs the Python suite, JavaScript syntax check, and a separate live HTTP browser job. Screenshots and the server log are uploaded as CI artifacts.
 
 ## Docker
 
@@ -55,7 +61,7 @@ docker build -t splitreplay .
 docker run --rm -p 127.0.0.1:8000:8000 splitreplay
 ```
 
-Docker configuration is provided but not built in the authoring environment. Before exposing to the internet, enforce request-body size and rate limits at an ingress, require authentication if using sensitive data, review dependencies and logs, and use a trusted TLS-enabled host. Local mode is the default. Files are processed transiently by the app server; temporary upload spooling can occur. No persistent dataset storage, analytics or external LLM transfer is implemented. Exports can include group identifiers and column names. Do not upload sensitive data to an untrusted deployment.
+Docker configuration is provided but not built in the authoring environment. The app admits at most two concurrent POST requests per process, caps the raw request body at 8 MiB plus multipart overhead, and rejects uploads that exceed 30 seconds. These are application-level safeguards, not an internet-facing rate limiter. Before exposing to the internet, enforce independent request-body size and rate limits at an ingress, require authentication if using sensitive data, review dependencies and logs, and use a trusted TLS-enabled host. Local mode is the default. Files are processed transiently by the app server; temporary upload spooling can occur. No persistent dataset storage, analytics or external LLM transfer is implemented. Exports can include group identifiers and column names. Do not upload sensitive data to an untrusted deployment.
 
 ## GitHub setup
 
