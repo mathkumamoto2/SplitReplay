@@ -7,6 +7,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi.testclient import TestClient
@@ -31,6 +32,7 @@ def check_http(base_url: str) -> bytes:
             if (parts := directive.split())
         }
         assert directives['script-src'] == ["'self'"], directives['script-src']
+        assert directives['connect-src'] == ["'self'"], directives['connect-src']
         sample = client.get('/api/demo.csv')
         sample.raise_for_status()
         csv = sample.content
@@ -66,7 +68,8 @@ def attach_bridge(page: Page, client: TestClient) -> bytes:
     static = ROOT / 'app/static'
     html = (static / 'index.html').read_text(encoding='utf-8')
     html = html.replace('<link rel="stylesheet" href="/assets/style.css">', '<style>' + (static / 'style.css').read_text(encoding='utf-8') + '</style>')
-    html = html.replace('<script defer src="/assets/app.js"></script>', '')
+    for script in ('report.js', 'app.js'):
+        html = html.replace(f'<script defer src="/assets/{script}"></script>', '')
 
     def bridge(path, entries):
         data, files = {}, {}
@@ -90,7 +93,8 @@ def attach_bridge(page: Page, client: TestClient) -> bytes:
         return {ok: result.status >= 200 && result.status < 300, status: result.status, json: async () => result.body};
       };
     }""")
-    page.add_script_tag(content=(static / 'app.js').read_text(encoding='utf-8'))
+    for script in ('report.js', 'app.js'):
+        page.add_script_tag(content=(static / script).read_text(encoding='utf-8'))
     return client.get('/api/demo.csv').content
 
 
@@ -143,12 +147,40 @@ def check_workspace(page: Page, sample_csv: bytes, out: Path) -> None:
     page.get_by_role('button',name='Run audit').click()
     expect(page.locator('#audit-id')).to_have_text(re.compile(r'^RUN-\d+$'), timeout=30_000)
     expect(page.locator('#notice-text')).to_contain_text('Audit complete')
+    page.get_by_role('button', name='Export report').click()
+    dialog = page.get_by_role('dialog', name='Choose report scope')
+    expect(dialog).to_be_visible()
+    expect(dialog).to_contain_text('group identifiers')
+    expect(page.get_by_role('button', name='Download aggregate JSON')).to_be_focused()
+    dialog.get_by_role('button', name='Cancel').click()
+    expect(dialog).to_be_hidden()
+    page.get_by_role('button', name='Export report').click()
     with page.expect_download() as d:
-        page.get_by_role('button',name='Export report').click()
+        dialog.get_by_role('button', name='Download full JSON').click()
     downloaded=json.loads(Path(d.value.path()).read_text())
+    assert d.value.suggested_filename == 'splitreplay-audit.json'
+    assert downloaded['report_version'] == 1 and downloaded['scope'] == 'full'
+    assert downloaded['original']['evidence']['group_examples']
     assert downloaded['dataset']=='sample.csv' and downloaded['alternative']['evidence']['group_overlap']==0
     assert downloaded['alternative']['evidence']['duplicate_patterns'] == 0
     assert downloaded['alternative']['partition']['component_count'] == 48
+    page.get_by_role('button', name='Export report').click()
+    with page.expect_download() as d:
+        dialog.get_by_role('button', name='Download aggregate JSON').click()
+    aggregate = json.loads(Path(d.value.path()).read_text())
+    assert d.value.suggested_filename == 'splitreplay-aggregate.json'
+    assert aggregate['scope'] == 'aggregate'
+    assert aggregate['alternative']['accuracy'] == downloaded['alternative']['accuracy']
+    assert aggregate['alternative']['partition']['component_count'] == 48
+    assert aggregate['config']['strategy'] == 'joint'
+    assert 'dataset' not in aggregate and 'columns' not in aggregate['schema']
+    assert 'target' not in aggregate['config'] and 'group' not in aggregate['config']
+    assert 'group_examples' not in aggregate['original']['evidence']
+    assert 'duplicate_examples' not in aggregate['original']['evidence']
+    assert 'train_classes' not in aggregate['original']
+    assert all('examples' not in finding for finding in aggregate['findings'])
+    assert aggregate['findings'][0]['action'] == downloaded['findings'][0]['action']
+    assert aggregate['limitations']
     page.get_by_role('button', name='Evaluation', exact=True).click()
     expect(page.get_by_role('heading', name='Joint holdout boundary')).to_be_visible()
     expect(page.locator('#code-snippet')).to_contain_text('joint_holdout')
@@ -183,8 +215,18 @@ def main() -> None:
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
             if args.url:
+                origin = urlsplit(args.url)
+                external_requests = []
+                def record_request(request):
+                    destination = urlsplit(request.url)
+                    if destination.scheme in ('http', 'https') and (
+                        destination.scheme, destination.netloc
+                    ) != (origin.scheme, origin.netloc):
+                        external_requests.append(destination.netloc)
+                page.on('request', record_request)
                 page.goto(args.url, wait_until='domcontentloaded', timeout=30_000)
                 check_workspace(page, sample_csv, args.output)
+                assert not external_requests, 'Unexpected external browser requests: ' + str(external_requests)
             else:
                 with TestClient(app) as client:
                     sample_csv = attach_bridge(page, client)
