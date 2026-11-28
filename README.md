@@ -26,13 +26,13 @@ python3 -m venv .venv
 
 Open **http://127.0.0.1:8000**. The default synthetic EEG-style dataset is evaluated at startup in the UI. Select New audit to upload a CSV, choose column roles and a comparison strategy. Export the report as JSON. Example: select `subject_id` as group and `label` as target. No real EEG or patient records are included.
 
-CSV: UTF-8, 40–20,000 rows, 2–80 unique columns, up to 8 MiB; classification target with 2–20 classes and no missing labels. Optional existing split column must contain `train` and `test`. Empty or whitespace-only values are missing; nonempty identifiers are preserved verbatim (including leading zeros). Column names must be trimmed, unique, and at most 128 characters; fields are limited to 16,384 characters. Numeric feature values are inferred, categorical features are bounded by one-hot encoder category count. Datetimes should be ISO 8601. Each partition must contain at least two classes.
+CSV: UTF-8, 40–20,000 rows, 2–80 unique columns, up to 8 MiB; classification target with 2–20 classes and no missing labels. Optional existing split column must contain `train` and `test`. Empty or whitespace-only values are missing; nonempty identifiers are preserved verbatim (including leading zeros). Column names must be trimmed, unique, and at most 128 characters; fields are limited to 16,384 characters. Numeric feature values are inferred from each training partition only, categorical features are bounded by one-hot encoder category count. Datetimes should be ISO 8601. Every class must appear in both partitions for each comparison. If a split omits a class, change the seed, fraction, or grouping.
 
 ## What is implemented
 
 - Original row split or existing train/test partition vs group-held-out, chronological or fingerprint-held-out comparison.
 - Cross-split entity and feature-fingerprint overlap, temporal order checks, and target proxy candidates (heuristic).
-- Random forest with independently fit preprocessing, accuracy, balanced accuracy, macro F1, sample counts and test class distributions.
+- Random forest with train-only feature type inference and independently fit preprocessing, accuracy, balanced accuracy, macro F1, class support, and preprocessing diagnostics.
 - English dashboard with findings filters, evidence drill-down, overlap map, code excerpt, schema and JSON report export.
 - Deterministic, evidence-based remediation text (no LLM API).
 

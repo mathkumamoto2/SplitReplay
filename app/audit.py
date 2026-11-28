@@ -6,17 +6,13 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.impute import SimpleImputer
-from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import OneHotEncoder
 
 from .dataset import AuditError, MAX_BYTES, load_csv, missing_values, validate_shape
 
-SEED = 42
+from .evaluation import MODEL_SEED, evaluate_split
+
+SEED = MODEL_SEED
 
 
 def demo_data() -> pd.DataFrame:
@@ -63,21 +59,6 @@ def _evidence(train: np.ndarray, test: np.ndarray, hashes: np.ndarray, group: pd
     return result
 
 
-def _metrics(x: pd.DataFrame, y: pd.Series, train: np.ndarray, test: np.ndarray) -> dict[str, Any]:
-    if y.iloc[train].nunique() < 2 or y.iloc[test].nunique() < 2:
-        raise AuditError('A split contains fewer than two classes. Choose a different seed, grouping, or test fraction.')
-    nums = x.select_dtypes(include='number').columns.tolist()
-    cats = [c for c in x.columns if c not in nums]
-    transforms = []
-    if nums:
-        transforms.append(('numeric', SimpleImputer(strategy='median', keep_empty_features=True), nums))
-    if cats:
-        transforms.append(('categorical', make_pipeline(SimpleImputer(strategy='constant', fill_value='(missing)'), OneHotEncoder(handle_unknown='ignore', max_categories=64)), cats))
-    pipeline = make_pipeline(ColumnTransformer(transforms), RandomForestClassifier(n_estimators=80, max_depth=14, random_state=SEED, n_jobs=1, class_weight='balanced_subsample'))
-    pipeline.fit(x.iloc[train], y.iloc[train]); predictions = pipeline.predict(x.iloc[test])
-    return {'accuracy': float(accuracy_score(y.iloc[test], predictions)), 'balanced_accuracy': float(balanced_accuracy_score(y.iloc[test], predictions)), 'macro_f1': float(f1_score(y.iloc[test], predictions, average='macro', zero_division=0)), 'train_rows': len(train), 'test_rows': len(test), 'test_classes': {str(k): int(v) for k,v in y.iloc[test].value_counts().items()}}
-
-
 def _target_candidates(x: pd.DataFrame, y: pd.Series) -> list[dict[str, Any]]:
     suspects = []
     # Descriptive only: a low-cardinality feature that almost determines the
@@ -121,7 +102,9 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
             raise AuditError('Timestamps must be valid, preferably ISO 8601.') from exc
         if times.isna().any():
             raise AuditError('Timestamps must not be missing.')
-    x = df.drop(columns=columns).copy()
+    raw_features = df.drop(columns=columns).copy()
+    # Global fingerprints are descriptive audit evidence, not model input.
+    x = raw_features.copy()
     for c in x.columns:
         if _numeric_column(x[c]):
             x[c] = pd.to_numeric(x[c], errors='coerce')
@@ -159,7 +142,8 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
             alternative_name = 'Group-held-out split' if strategy == 'group' else 'Fingerprint-held-out split'
         a = _evidence(train,test,hashes,groups,times)
         b = _evidence(safe_train,safe_test,hashes,groups,times)
-        original = _metrics(x,y,train,test); alternative = _metrics(x,y,safe_train,safe_test)
+        original = evaluate_split(raw_features, y, train, test, name=baseline_name)
+        alternative = evaluate_split(raw_features, y, safe_train, safe_test, name=alternative_name)
     except AuditError:
         raise
     except ValueError as exc:
@@ -172,4 +156,4 @@ def audit(df: pd.DataFrame, *, target: str, group: str = '', time: str = '', spl
     if times is not None:
         findings.append({'id':'TIM-01','title':'Temporal overlap','severity':('high' if strategy=='time' else 'review') if a['time_violations'] else 'clear','count':a['time_violations'],'unit':'test rows at/before train end','description':'Test timestamps are not strictly after the training period. This matters when deployment predicts future observations.','action':'Use a chronological holdout; add an embargo if windows overlap across the boundary.','examples':[],'remaining':b['time_violations']})
     findings.append({'id':'TGT-01','title':'Target proxy candidates','severity':'review' if candidates else 'clear','count':len(candidates),'unit':'candidate features','description':'Low-cardinality features nearly determine the label. Association is not proof of leakage; check when each feature becomes available.','action':'Review feature provenance and prediction-time availability. Exclude only confirmed post-outcome features.','examples':[c['column'] for c in candidates],'remaining':None})
-    return {'schema':schema(df),'config':{'target':target,'group':group,'time':time,'split':split,'strategy':strategy,'seed':seed,'test_fraction':test_fraction},'model':'Random forest · 80 trees','original':{'name':baseline_name,**original,'evidence':a},'alternative':{'name':alternative_name,**alternative,'evidence':b},'findings':findings,'target_candidates':candidates,'features':list(x.columns),'limitations':['The models use different test sets; a score gap is not a causal estimate of leakage.','A single split is exploratory. Repeat seeds or use grouped cross-validation for robust estimates.','Target proxy screening is heuristic and does not cover all forms of target leakage.','The alternative split mitigates only its selected constraint; remaining overlaps are reported.','Exact fingerprints do not detect near duplicates or overlapping signal windows.']}
+    return {'schema':schema(df),'config':{'target':target,'group':group,'time':time,'split':split,'strategy':strategy,'seed':seed,'test_fraction':test_fraction},'model':'Random forest · 80 trees','original':{'name':baseline_name,**original,'evidence':a},'alternative':{'name':alternative_name,**alternative,'evidence':b},'findings':findings,'target_candidates':candidates,'features':list(x.columns),'limitations':['The models use different test sets; a score gap is not a causal estimate of leakage.','A single split is exploratory. Repeat seeds or use grouped cross-validation for robust estimates.','Each pipeline infers feature types from training only; invalid numeric values become missing, and entirely unusable training columns are excluded. See preprocessing details for each split.','Target proxy screening is heuristic and does not cover all forms of target leakage.','The alternative split mitigates only its selected constraint; remaining overlaps are reported.','Exact fingerprints do not detect near duplicates or overlapping signal windows.']}
