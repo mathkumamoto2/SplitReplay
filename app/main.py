@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from .audit import audit, demo_data, schema
@@ -16,6 +17,16 @@ app = FastAPI(title='SplitReplay', version='0.1.0')
 app.mount('/assets', StaticFiles(directory=STATIC), name='assets')
 app.add_middleware(UploadGateMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request: Request, _exc: RequestValidationError) -> JSONResponse:
+    # FastAPI's default validation payload includes the rejected input and can
+    # serialize multipart file metadata. Keep untrusted values out of responses.
+    return JSONResponse(
+        {'detail': 'Check the audit configuration and uploaded file, then retry.'},
+        status_code=422,
+    )
 
 
 @app.get('/')
