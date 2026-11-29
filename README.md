@@ -34,6 +34,7 @@ CSV: UTF-8, 40–20,000 rows, 2–80 unique columns, up to 8 MiB; classification
 - Cross-split entity and feature-fingerprint overlap, temporal order checks, and target proxy candidates (heuristic).
 - Random forest with train-only feature type inference and independently fit preprocessing, accuracy, balanced accuracy, macro F1, class support, and preprocessing diagnostics.
 - English dashboard with findings filters, evidence drill-down, overlap map, code excerpt, schema and JSON report export.
+- Optional 3 or 5 repeated holdouts with descriptive variability and explicit skipped-seed reporting.
 - Deterministic, evidence-based remediation text (no LLM API).
 
 ## Report export
@@ -63,7 +64,11 @@ python -m playwright install chromium
 python scripts/browser_smoke.py
 ```
 
-The default smoke test uses an in-process FastAPI transport bridge. With Uvicorn running, use `python scripts/browser_smoke.py --url http://127.0.0.1:8000` to test actual HTTP and browser navigation. Add `--http-only` for the HTTP API checks when Chromium navigation is unavailable. GitHub Actions runs the Python suite, JavaScript syntax check, and a separate live HTTP browser job. Screenshots and the server log are uploaded as CI artifacts.
+The default smoke test uses an in-process FastAPI transport bridge. With Uvicorn running, use `python scripts/browser_smoke.py --url http://127.0.0.1:8000` to test actual HTTP and browser navigation. Add `--http-only` for the HTTP API checks when Chromium navigation is unavailable. GitHub Actions runs the Python suite, JavaScript syntax check, and a separate live HTTP browser job. Screenshots and the server log are uploaded as CI artifacts. The separate container job checks the Docker build and live HTTP behavior under resource limits.
+
+## Judge walkthrough
+
+For a reproducible 2–3 minute demo, use the included synthetic CSV, the exact settings and the expected checks in [the submission guide](docs/DEVPOST.md#recording-checklist). Use an actual audit result, not a preselected score. The guide also describes the full and aggregate exports and how to retrieve CI screenshots. A publicly hosted demo is not included by default.
 
 ## Docker
 
