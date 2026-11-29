@@ -72,7 +72,19 @@ docker build -t splitreplay .
 docker run --rm -p 127.0.0.1:8000:8000 splitreplay
 ```
 
-Docker configuration is provided but not built in the authoring environment. The app admits at most two concurrent POST requests per process, caps the raw request body at 8 MiB plus multipart overhead, and rejects uploads that exceed 30 seconds. These are application-level safeguards, not an internet-facing rate limiter. Before exposing to the internet, enforce independent request-body size and rate limits at an ingress, require authentication if using sensitive data, review dependencies and logs, and use a trusted TLS-enabled host. Local mode is the default. Files are processed transiently by the app server; temporary upload spooling can occur. No persistent dataset storage, analytics or external LLM transfer is implemented. Full exports can include group identifiers, class labels, column names, filenames and row references. Review all exports before sharing. Do not upload sensitive data to an untrusted deployment.
+The container has a same-container HTTP health check on `/api/health` and runs as a non-root user. For a more restricted local demo (Bash, macOS/Linux or WSL with Docker), use:
+
+```bash
+docker run --rm -p 127.0.0.1:8000:8000 \
+  --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --memory 2g --cpus 2 --pids-limit 256 \
+  -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e MKL_NUM_THREADS=1 splitreplay
+```
+
+The container CI job builds the image and runs `bash scripts/docker_smoke.sh splitreplay:smoke` (requires `requirements-browser.txt` installed on the host; no Chromium installation for this HTTP-only check). The script uses a dynamically allocated loopback port, waits for a healthy container, checks non-root execution, runs the existing live HTTP regression suite and cleans up the container on exit. Consult the actual Actions result before claiming the build or demo is verified. The resource limits are for a synthetic demo, not a capacity guarantee for all supported datasets. The Python base image tag is mutable.
+
+ The app admits at most two concurrent POST requests per process, caps the raw request body at 8 MiB plus multipart overhead, and rejects uploads that exceed 30 seconds. These are application-level safeguards, not an internet-facing rate limiter. Before exposing to the internet, enforce independent request-body size and rate limits at an ingress, require authentication if using sensitive data, review dependencies and logs, and use a trusted TLS-enabled host. Local mode is the default. Files are processed transiently by the app server; temporary upload spooling can occur. No persistent dataset storage, analytics or external LLM transfer is implemented. Full exports can include group identifiers, class labels, column names, filenames and row references. Review all exports before sharing. Do not upload sensitive data to an untrusted deployment.
 
 ## GitHub setup
 
