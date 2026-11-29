@@ -2,6 +2,78 @@
 
 **Trust your model. Verify your data.**
 
-Evidence-first machine learning evaluation and data leakage audit workspace for LaunchPad Hacks 2026.
+Evidence-first ML evaluation workspace built for LaunchPad Hacks 2026. Detect cross-partition entity and feature-fingerprint overlap, inspect temporal ordering and potential target proxies, and compare alternative evaluation boundaries with reproducible classification metrics.
 
-See the [project issues](https://github.com/mathkumamoto2/SplitReplay/issues) for the MVP scope and acceptance criteria.
+## Quick start
+
+Use Python 3.12 or 3.13. No GPU, Node.js build step, database, external API key or paid service is required.
+
+Windows PowerShell (from the project directory):
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+macOS / Linux:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Open **http://127.0.0.1:8000**. The default synthetic EEG-style dataset is evaluated at startup in the UI. Select New audit to upload a CSV, choose column roles and a comparison strategy. Export the report as JSON. Example: select `subject_id` as group and `label` as target. No real EEG or patient records are included.
+
+CSV: UTF-8, 40–20,000 rows, 2–80 unique columns, up to 8 MiB; classification target with 2–20 classes and no missing labels. Optional existing split column must contain `train` and `test`. Group identifiers are kept as text, numeric feature values are inferred, categorical features are bounded by one-hot encoder category count. Datetimes should be ISO 8601. Each partition must contain at least two classes.
+
+## What is implemented
+
+- Original row split or existing train/test partition vs group-held-out, chronological or fingerprint-held-out comparison.
+- Cross-split entity and feature-fingerprint overlap, temporal order checks, and target proxy candidates (heuristic).
+- Random forest with independently fit preprocessing, accuracy, balanced accuracy, macro F1, sample counts and test class distributions.
+- English dashboard with findings filters, evidence drill-down, overlap map, code excerpt, schema and JSON report export.
+- Deterministic, evidence-based remediation text (no LLM API).
+
+## Test
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+node --check app/static/app.js # optional JS syntax check
+```
+
+For an optional browser-rendering smoke test, install `playwright`, install Chromium (`python -m playwright install chromium`), and run `python scripts/browser_smoke.py`. This test uses a FastAPI TestClient transport bridge rather than live HTTP navigation.
+
+CI workflow is included. The delivered source was tested on Python 3.13 with the pinned direct dependencies; Docker and GitHub Actions must still be checked in their actual environments.
+
+## Docker
+
+```bash
+docker build -t splitreplay .
+docker run --rm -p 127.0.0.1:8000:8000 splitreplay
+```
+
+Docker configuration is provided but not built in the authoring environment. Before exposing to the internet, enforce request-body size and rate limits at an ingress, require authentication if using sensitive data, review dependencies and logs, and use a trusted TLS-enabled host. Local mode is the default. Files are processed transiently by the app server; temporary upload spooling can occur. No persistent dataset storage, analytics or external LLM transfer is implemented. Exports can include group identifiers and column names. Do not upload sensitive data to an untrusted deployment.
+
+## GitHub setup
+
+The included Windows script requires Git and authenticated [GitHub CLI](https://cli.github.com/). It creates `mathkumamoto2/SplitReplay` privately by default, pushes the source and creates 12 issue definitions with acceptance criteria. Pass `-Public` only if you have reviewed the archive and want to publish publicly. It never force-pushes or changes an existing repository's visibility. Inspect the script before running it.
+
+```powershell
+gh auth login
+.\scripts\publish.ps1
+```
+
+If PowerShell blocks downloaded scripts, inspect and unblock only this script (`Unblock-File .\scripts\publish.ps1`), subject to your organization's policy. Existing unrelated repositories are not overwritten. All issue definitions are in `docs/issues.json`.
+
+## Method and limitations
+
+The two models use the same estimator configuration, with preprocessing fit independently on each training partition. Different test populations can differ in difficulty, so the performance gap is descriptive, not a causal estimate of leakage. A single split is insufficient for robust scientific conclusions. The alternative only enforces the selected boundary and the report shows any remaining overlaps. Exact fingerprints do not detect all near-duplicates or overlapping time windows. Target proxy screening is exploratory and not proof of data leakage. No medical or clinical claim is made.
+
+## Attribution and submission
+
+Source implementation, UI and documentation were AI-assisted using ChatGPT during the hackathon. Review and disclose all actual team contributions, third-party tools and pre-existing work before submitting. Synthetic data is generated by the included Python function. UI design references are credited in [the product brief](docs/PRODUCT.md); no third-party logos or images are included. [Devpost draft](docs/DEVPOST.md) and [official rules](https://launchpad-hacks.devpost.com/rules).
+
+References: [scikit-learn GroupShuffleSplit](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupShuffleSplit.html), [common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html), [Pipeline and ColumnTransformer](https://scikit-learn.org/stable/modules/compose.html).
