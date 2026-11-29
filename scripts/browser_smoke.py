@@ -134,6 +134,25 @@ def attach_bridge(page: Page, client: TestClient) -> bytes:
     return client.get('/api/demo.csv').content
 
 
+def check_responsive_navigation(page: Page) -> None:
+    """Check destination focus and local table scrolling across narrow layouts."""
+    for width in (320, 390, 850, 1440):
+        page.set_viewport_size({'width': width, 'height': 844})
+        expect(page.get_by_role('link', name='Sample CSV')).to_be_visible()
+        for view in ('overview', 'findings', 'evaluation', 'dataset'):
+            nav = page.locator(f'[data-view="{view}"]')
+            nav.click()
+            expect(nav).to_have_attribute('aria-current', 'page')
+            expect(page.locator('#page-title')).to_be_focused()
+            expect(page.locator(f'#{view}')).to_be_visible()
+            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), (width, view)
+            assert page.locator('#page-title').evaluate(
+                '(el) => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight'
+            ), (width, view)
+    page.set_viewport_size({'width': 1440, 'height': 1000})
+    page.locator('[data-view="overview"]').click()
+
+
 def check_workspace(page: Page, sample_csv: bytes, out: Path) -> None:
     page.wait_for_selector('.metric-value',timeout=30_000)
     assert page.locator('.metric-value').all_text_contents()==['100.0%','66.1%','-33.9 pp','2']
@@ -143,11 +162,16 @@ def check_workspace(page: Page, sample_csv: bytes, out: Path) -> None:
     page.get_by_role('link', name='Skip to main content').focus()
     page.keyboard.press('Enter')
     assert page.evaluate("document.activeElement.id === 'main'")
+    check_responsive_navigation(page)
     page.get_by_role('button',name='All findings').click()
+    expect(page.locator('#page-title')).to_be_focused()
     page.wait_for_selector('.overlap-item')
     assert page.locator('.detail h2').inner_text()=='Group overlap'
+    page.locator('#findings .finding-name').first.click()
+    expect(page.locator('#findings .detail h2')).to_be_focused()
     page.screenshot(path=str(out/'splitreplay-findings.png'),full_page=True)
     page.get_by_role('button',name='Needs attention').click()
+    expect(page.get_by_role('button',name='Needs attention')).to_be_focused()
     assert page.locator('#findings table tbody tr').count()==2
     page.get_by_role('button',name='Evaluation',exact=True).click()
     assert 'GroupShuffleSplit' in page.locator('#code-snippet').inner_text()

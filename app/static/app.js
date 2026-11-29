@@ -137,6 +137,10 @@ function show(view) {
   }
   if (location.hash !== `#${currentView}`) history.replaceState(null, '', `#${currentView}`);
 }
+function focusViewHeading() {
+  $('page-title').focus({preventScroll: true});
+  $('page-title').scrollIntoView({block: 'start'});
+}
 function notify(message,error=false){$('notice').classList.toggle('error-notice',error);$('notice-text').textContent=message;}
 async function request(path, data) {
   const res = await fetch(path, {method: 'POST', body: data});
@@ -206,7 +210,7 @@ async function run(data, name, isDemo, destination = 'overview') {
     if (wasDialogOpen) $('config-dialog').close();
     notify(isDemo ? 'Synthetic EEG-style demo · calculated live. No real patient data.' : `Audit complete · ${fmt(report.schema.rows)} rows · no external AI API calls.`);
     show(destination);
-    if (wasDialogOpen) $('main').focus({preventScroll: true});
+    if (wasDialogOpen) focusViewHeading();
   } catch (error) {
     if ($('config-dialog').open) {
       $('form-error').textContent = error.message;
@@ -321,13 +325,13 @@ document.addEventListener('click', async event => {
     if (button.dataset.close !== 'config-dialog' || !busy) $(button.dataset.close).close();
   } else if (button.dataset.view || button.dataset.go) {
     show(button.dataset.view || button.dataset.go);
-    if (button.dataset.go) $('main').focus({preventScroll: true});
+    focusViewHeading();
   } else if (button.dataset.finding) {
     selected = button.dataset.finding;
     if (currentView !== 'findings') filter = 'all';
     show('findings');
     const detail = document.querySelector('#findings .detail h2');
-    if (detail) { detail.tabIndex = -1; detail.focus({preventScroll: true}); }
+    if (detail) { detail.tabIndex = -1; detail.focus({preventScroll: true}); detail.scrollIntoView({block: 'nearest'}); }
   } else if (button.dataset.filter) {
     filter = button.dataset.filter;
     show('findings');

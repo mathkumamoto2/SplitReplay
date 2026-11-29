@@ -43,3 +43,14 @@
   #overview .comparison-cell { font-size: 11px; gap: 3px; }
 }
 .export-body{gap:14px}.export-option{border:1px solid var(--line);border-radius:var(--radius);padding:14px;display:grid;gap:7px}.export-option h3{font-size:13px;font-weight:650}.export-option .button{justify-self:start;white-space:normal;text-align:left}.export-body .dialog-actions{margin-top:0;justify-content:flex-end}
+
+/* Keep the destination visible below sticky chrome; long user-supplied names must wrap. */
+#page-title, .detail h2 { scroll-margin-top: 72px; }
+#page-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.panel-head > div, .upload-label > span:nth-child(2), #notice-text { min-width: 0; overflow-wrap: anywhere; }
+.panel-head > button, .upload-label > .button { flex-shrink: 0; }
+@media (max-width: 850px) {
+  .sidebar nav.resource-nav { display: flex; margin-top: 4px; }
+  .resource-nav .nav { min-height: 36px; }
+  #page-title, .detail h2 { scroll-margin-top: 12px; }
+}
