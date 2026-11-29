@@ -10,13 +10,50 @@ const pp=n=>`${n>0?'+':''}${(n*100).toFixed(1)} pp`;
 const severityLabel={critical:'Critical',high:'High',review:'Review',clear:'Clear'};
 const demoColumns=['subject_id','delta','theta','alpha','beta','gamma','entropy','label'];
 let uploadGeneration=0;
+let busy = false;
+const roleKeys = ['target', 'group', 'time', 'split'];
 let report=null, currentName='synthetic-eeg.csv', currentView='overview', selected='GRP-01', filter='all', pendingFile=null, schemaReady=true, auditCounter=0;
 const pageInfo={overview:['Model integrity','Find hidden overlap. Evaluate on the data that matters.'],findings:['Audit findings','Inspect observed overlap and review the supporting evidence.'],evaluation:['Evaluation comparison','Compare two training and testing protocols with the same model.'],dataset:['Dataset','Inspect the input schema and the declared role of each column.']};
 function severity(f){return `<span class="severity ${esc(f.severity)}"><i></i>${severityLabel[f.severity]}</span>`;}
 function panelHead(title,desc,action=''){return `<div class="panel-head"><div><h2>${title}</h2><p>${desc}</p></div>${action}</div>`;}
 function metric(label,val,note,i,cls=''){return `<div class="metric"><div class="metric-label">${label}<span data-icon="${i}"></span></div><div class="metric-value ${cls}">${val}</div><div class="metric-note">${note}</div></div>`;}
 function meta(label,value){return `<div class="meta-row"><span>${label}</span><strong>${value}</strong></div>`;}
-function chart(){const a=report.original,b=report.alternative,labels=[['Accuracy','accuracy'],['Balanced acc.','balanced_accuracy'],['Macro F1','macro_f1']];const height=181;let lines='';for(const v of [0,.25,.5,.75,1]){const y=height-v*130;lines+=`<line x1="42" x2="526" y1="${y}" y2="${y}" stroke="#e6e9ed" stroke-dasharray="${v===0?'0':'3 3'}"/><text x="32" y="${y+3}" text-anchor="end" fill="#687386" font-size="10">${v*100}%</text>`;}let bars='';labels.forEach(([label,key],i)=>{const x=80+i*158;[a[key],b[key]].forEach((value,j)=>{const bx=x+j*43,bh=value*130;bars+=`<rect x="${bx}" y="${height-bh}" width="36" height="${bh}" rx="2" fill="${j?'#2859c5':'#99a6b9'}"/><text x="${bx+18}" y="${height-bh-7}" text-anchor="middle" fill="${j?'#2859c5':'#556477'}" font-size="10" font-weight="600">${pct(value)}</text>`;});bars+=`<text x="${x+39}" y="202" text-anchor="middle" fill="#667085" font-size="10.5">${label}</text>`;});return `<div class="chart-wrap"><div class="chart-legend"><span><i class="swatch old"></i>${esc(a.name)}</span><span><i class="swatch new"></i>${esc(b.name)}</span></div><svg class="bar-chart" viewBox="0 0 540 213" role="img" aria-label="Original accuracy ${pct(a.accuracy)}, alternative accuracy ${pct(b.accuracy)}; macro F1 ${pct(a.macro_f1)} and ${pct(b.macro_f1)}">${lines}${bars}</svg></div><div class="chart-caption"><span data-icon="info"></span><span>Different test sets: a score difference is not proof of leakage or its causal impact.</span></div>`;}
+function chart() {
+  const original = report.original;
+  const alternative = report.alternative;
+  const metrics = [
+    ['Accuracy', 'accuracy'], ['Balanced accuracy', 'balanced_accuracy'], ['Macro F1', 'macro_f1'],
+  ];
+  const bottom = 181;
+  const scale = 130;
+  const grid = [0, .25, .5, .75, 1].map(value => {
+    const y = bottom - value * scale;
+    return `<line x1="42" x2="526" y1="${y}" y2="${y}" stroke="#e6e9ed" stroke-dasharray="${value ? '3 3' : '0'}"/>
+      <text x="32" y="${y+3}" text-anchor="end" fill="#687386" font-size="10">${value*100}%</text>`;
+  }).join('');
+  const bars = metrics.map(([label, key], index) => {
+    const x = 80 + index * 158;
+    const pair = [original[key], alternative[key]].map((value, j) => {
+      const bx = x + j * 43;
+      const height = value * scale;
+      return `<rect x="${bx}" y="${bottom-height}" width="36" height="${height}" rx="2" fill="${j ? '#2859c5' : '#99a6b9'}"/>
+        <text x="${bx+18}" y="${bottom-height-7}" text-anchor="middle" fill="${j ? '#2859c5' : '#556477'}" font-size="10" font-weight="600">${pct(value)}</text>`;
+    }).join('');
+    return `${pair}<text x="${x+39}" y="202" text-anchor="middle" fill="#667085" font-size="10.5">${label}</text>`;
+  }).join('');
+  const description = metrics.map(([label, key]) => `${label}: original ${pct(original[key])}, comparison ${pct(alternative[key])}`).join('; ');
+  const mobileRows = metrics.map(([label, key]) => `<div class="mobile-metric">
+    <div class="mobile-metric-label">${label}</div>
+    ${[original[key], alternative[key]].map((value, index) => `<div class="mobile-metric-row">
+      <span class="mobile-bar-track"><span class="mobile-bar ${index ? 'new' : 'old'}" style="width:${value*100}%"></span></span>
+      <strong>${pct(value)}</strong>
+    </div>`).join('')}
+  </div>`).join('');
+  return `<div class="chart-wrap"><div class="chart-legend"><span><i class="swatch old"></i>${esc(original.name)}</span><span><i class="swatch new"></i>${esc(alternative.name)}</span></div>
+    <svg class="bar-chart" viewBox="0 0 540 213" role="img" aria-label="${esc(description)}">${grid}${bars}</svg>
+    <div class="mobile-chart" role="img" aria-label="${esc(description)}">${mobileRows}</div>
+  </div><div class="chart-caption"><span data-icon="info"></span><span>Different test sets: a score difference is not proof of leakage or its causal impact.</span></div>`;
+}
 function comparison(f){return f.remaining===null?`<span class="muted">${fmt(f.count)} ${f.count?'to review':'candidates'}</span>`:`<div class="comparison-cell">${fmt(f.count)}<span data-icon="arrow"></span><strong class="${f.remaining===0?'resolved':''}">${fmt(f.remaining)}</strong></div>`;}
 function rowsTable(items,compact=false){if(!items.length)return '<div class="empty">No findings match this filter.</div>';return `<div class="table-wrap"><table><thead><tr><th>Finding</th><th>Severity</th>${compact?'<th>Original → comparison</th>':'<th>Original → comparison</th>'}</tr></thead><tbody>${items.map(f=>`<tr class="${!compact&&selected===f.id?'selected-row':''}"><td><button class="finding-name" data-finding="${esc(f.id)}">${esc(f.title)}</button><div class="finding-sub">${esc(f.id)} · ${esc(f.unit)}</div></td><td>${severity(f)}</td><td>${comparison(f)}</td></tr>`).join('')}</tbody></table></div>`;}
 function datasetSummary(){const c=report.config;return `<div class="dataset-meta">${meta('Dataset',esc(currentName))}${meta('Rows',fmt(report.schema.rows))}${meta('Candidate features',fmt(report.features.length))}${meta('Target',`<span class="mono">${esc(c.target)}</span>`)}${meta('Group identifier',c.group?`<span class="mono">${esc(c.group)}</span>`:'Not selected')}${meta('Seed / test fraction',`${c.seed} / ${Math.round(c.test_fraction*100)}%`)}</div><div class="link-row"><button class="text-button" data-go="dataset">View dataset schema <span data-icon="arrow"></span></button></div>`;}
@@ -51,17 +88,216 @@ function evaluationDiagnostics(original, comparison) {
 }
 function renderEvaluation(){const a=report.original,b=report.alternative,c=report.config;let snippet;if(c.strategy==='time'){snippet=`# Sort by timestamp; keep all equal timestamps on one side.\ntimes = pd.to_datetime(df[${JSON.stringify(c.time)}], utc=True)\n# Select a chronological cutoff before fitting any preprocessing.\ntrain = df[times < cutoff]\ntest = df[times >= cutoff]`;}else if(c.strategy==='group'){snippet=`from sklearn.model_selection import GroupShuffleSplit\n\ncv = GroupShuffleSplit(n_splits=1,\n    test_size=${c.test_fraction}, random_state=${c.seed})\ntrain, test = next(cv.split(X, y,\n    groups=df[${JSON.stringify(c.group)}]))\n# Fit preprocessing and estimator only on train.`;}else{snippet=`from sklearn.model_selection import GroupShuffleSplit\nfrom pandas.util import hash_pandas_object\n\nfingerprints = hash_pandas_object(X, index=False)\ncv = GroupShuffleSplit(n_splits=1,\n    test_size=${c.test_fraction}, random_state=${c.seed})\ntrain, test = next(cv.split(X, y, groups=fingerprints))`;}$('evaluation-content').innerHTML=`<div class="grid-main"><section class="panel">${panelHead('Model performance',esc(report.model))}${chart()}</section><section class="panel">${panelHead('Run details','Metrics calculated from each held-out test set')}<div class="table-wrap"><table><thead><tr><th>Metric</th><th>Original</th><th>Comparison</th></tr></thead><tbody>${[['Accuracy','accuracy'],['Balanced accuracy','balanced_accuracy'],['Macro F1','macro_f1'],['Train rows','train_rows'],['Test rows','test_rows']].map(([label,key])=>`<tr><td>${label}</td><td class="num">${key.endsWith('rows')?fmt(a[key]):pct(a[key])}</td><td class="num">${key.endsWith('rows')?fmt(b[key]):pct(b[key])}</td></tr>`).join('')}</tbody></table></div></section></div>${evaluationDiagnostics(a,b)}<section class="panel spaced">${panelHead('Reproduce the split','Illustrative Python excerpt; use the exported report for the exact configuration')}<div class="panel-body"><pre class="code" id="code-snippet">${esc(snippet)}</pre><button class="button secondary small copy-code" id="copy-code">Copy snippet</button></div></section><section class="panel spaced">${panelHead('Evaluation limitations','Read before making claims')}<ul class="limitations">${report.limitations.map(l=>`<li>${esc(l)}</li>`).join('')}</ul></section>`;}
 function renderDataset(){const c=report.config;const roles=Object.fromEntries([['target','Target'],['group','Group ID'],['time','Timestamp'],['split','Partition']].filter(([key])=>c[key]).map(([key,name])=>[c[key],name]));$('dataset-content').innerHTML=`<div class="summary">${metric('Rows',fmt(report.schema.rows),'Data observations','database')}${metric('Columns',fmt(report.schema.columns.length),'Original CSV columns','grid')}${metric('Features',fmt(report.features.length),'Candidate model inputs','chart')}${metric('Missing cells',fmt(report.schema.columns.reduce((a,c)=>a+c.missing,0)),'Across all columns','info')}</div><section class="panel">${panelHead('Column schema',esc(currentName))}<div class="table-wrap"><table><thead><tr><th>Column</th><th>Role</th><th>Type</th><th>Unique</th><th>Missing</th></tr></thead><tbody>${report.schema.columns.map(col=>`<tr><td class="mono">${esc(col.name)}</td><td>${esc(Object.hasOwn(roles,col.name)?roles[col.name]:'Feature')}</td><td>${esc(col.kind)}</td><td class="num">${fmt(col.unique)}</td><td class="num">${fmt(col.missing)}</td></tr>`).join('')}</tbody></table></div></section>`;}
-function show(view){currentView=pageInfo[view]?view:'overview';document.querySelectorAll('.view').forEach(el=>el.hidden=el.id!==currentView);document.querySelectorAll('[data-view]').forEach(el=>{el.classList.toggle('active',el.dataset.view===currentView);if(el.dataset.view===currentView)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});$('breadcrumb').textContent=currentView[0].toUpperCase()+currentView.slice(1);[$('page-title').textContent,$('page-description').textContent]=pageInfo[currentView];if(report){({overview:renderOverview,findings:renderFindings,evaluation:renderEvaluation,dataset:renderDataset})[currentView]();initIcons();}if(location.hash!==`#${currentView}`)history.replaceState(null,'',`#${currentView}`);}
+function show(view) {
+  currentView = Object.hasOwn(pageInfo, view) ? view : 'overview';
+  document.querySelectorAll('.view').forEach(el => { el.hidden = el.id !== currentView; });
+  document.querySelectorAll('[data-view]').forEach(el => {
+    const active = el.dataset.view === currentView;
+    el.classList.toggle('active', active);
+    if (active) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
+  });
+  $('breadcrumb').textContent = currentView[0].toUpperCase() + currentView.slice(1);
+  [$('page-title').textContent, $('page-description').textContent] = pageInfo[currentView];
+  if (report) {
+    const render = {overview: renderOverview, findings: renderFindings, evaluation: renderEvaluation, dataset: renderDataset};
+    render[currentView]();
+    initIcons();
+    document.querySelectorAll(`#${currentView} .table-wrap`).forEach(wrapper => {
+      wrapper.tabIndex = 0;
+      wrapper.setAttribute('role', 'region');
+      wrapper.setAttribute('aria-label', wrapper.closest('.panel')?.querySelector('h2')?.textContent || 'Data table');
+    });
+  }
+  if (location.hash !== `#${currentView}`) history.replaceState(null, '', `#${currentView}`);
+}
 function notify(message,error=false){$('notice').classList.toggle('error-notice',error);$('notice-text').textContent=message;}
-async function request(path,data){const res=await fetch(path,{method:'POST',body:data});const body=await res.json();if(!res.ok)throw new Error(typeof body.detail==='string'?body.detail:'The request could not be processed. Check the audit configuration.');return body;}
-function formData(){const data=new FormData();for(const key of ['target','group','time','split','strategy','seed'])data.append(key,$(key).value);data.append('test_fraction',$('fraction').value);if(pendingFile)data.append('file',pendingFile);return data;}
-async function run(data,name,isDemo){$('run').disabled=true;$('new-audit').disabled=true;try{const next=await request('/api/audit',data);report=next;currentName=name;auditCounter++;$('audit-id').textContent=`${isDemo?'DEMO':'RUN'}-${String(auditCounter).padStart(3,'0')}`;$('nav-count').textContent=report.findings.filter(f=>f.severity!=='clear').length;$('export').disabled=false;selected=report.findings[0].id;filter='all';if($('config-dialog').open)$('config-dialog').close();notify(isDemo?'Synthetic EEG-style demo · calculated live. No real patient data.':`Audit complete · ${fmt(report.schema.rows)} rows · no external AI API calls.`);show('overview');}catch(e){if($('config-dialog').open){$('form-error').textContent=e.message;$('form-error').hidden=false;}else{notify(e.message,true);$('overview-content').className='loading-state';$('overview-content').textContent='Audit unavailable. Select New audit to retry.';}}finally{$('run').disabled=!schemaReady;$('new-audit').disabled=false;}}
-function options(columns,defaults={}){for(const key of ['target','group','time','split']){const el=$(key);el.replaceChildren();if(key!=='target'){const opt=new Option('None','');el.add(opt);}for(const col of columns)el.add(new Option(col,col));el.value=defaults[key]??(key==='target'?columns[columns.length-1]:'');}}
-function useDemo(){uploadGeneration++;pendingFile=null;schemaReady=true;$('file').value='';$('file-label').textContent='Select a CSV file';$('schema-status').textContent='Included synthetic EEG-style dataset selected.';options(demoColumns,{target:'label',group:'subject_id'});$('strategy').value='group';$('run').disabled=false;$('form-error').hidden=true;}
-$('new-audit').addEventListener('click',()=>{useDemo();$('config-dialog').showModal();});$('use-demo').addEventListener('click',useDemo);
-$('file').addEventListener('change',async()=>{const file=$('file').files[0];if(!file)return;const generation=++uploadGeneration;pendingFile=null;schemaReady=false;$('run').disabled=true;$('form-error').hidden=true;$('file-label').textContent=file.name;$('schema-status').textContent='Reading column schema…';try{if(file.size>8*1024*1024)throw new Error('File exceeds the 8 MiB limit.');const form=new FormData();form.append('file',file);const s=await request('/api/schema',form);if(generation!==uploadGeneration)return;pendingFile=file;schemaReady=true;const columns=s.columns.map(c=>c.name),group=columns.find(c=>/^(subject|patient|user|group|device|entity)_?id$/i.test(c))||'',target=columns.find(c=>/^(label|target|class|outcome)$/i.test(c))||columns.at(-1);options(columns,{target,group});$('strategy').value=group?'group':'duplicate';$('schema-status').textContent=`${fmt(s.rows)} rows · ${columns.length} columns. Confirm the roles below.`;}catch(e){if(generation!==uploadGeneration)return;$('schema-status').textContent='Could not read this file.';$('form-error').textContent=e.message;$('form-error').hidden=false;}finally{if(generation===uploadGeneration)$('run').disabled=!schemaReady;}});
-$('config-form').addEventListener('submit',async e=>{e.preventDefault();if(!schemaReady)return;$('form-error').hidden=true;await run(formData(),pendingFile?pendingFile.name:'synthetic-eeg.csv',!pendingFile);});
+async function request(path, data) {
+  const res = await fetch(path, {method: 'POST', body: data});
+  let body;
+  try { body = await res.json(); }
+  catch { throw new Error(`The server returned an unexpected response (${res.status}). Try again.`); }
+  if (!res.ok) {
+    const detail = typeof body.detail === 'string' ? body.detail : 'Check the audit configuration and retry.';
+    throw new Error(detail);
+  }
+  return body;
+}
+
+function formData() {
+  const data = new FormData();
+  for (const key of [...roleKeys, 'strategy', 'seed']) data.append(key, $(key).value);
+  data.append('test_fraction', $('fraction').value);
+  if (pendingFile) data.append('file', pendingFile);
+  return data;
+}
+
+function validateConfiguration() {
+  const roles = roleKeys.map(key => $(key).value).filter(Boolean);
+  let message = '';
+  if (schemaReady && new Set(roles).size !== roles.length) {
+    message = 'Choose a different column for each role.';
+  } else if (schemaReady && $('strategy').value === 'group' && !$('group').value) {
+    message = 'Choose a group / entity ID for unseen-group comparison.';
+  } else if (schemaReady && $('strategy').value === 'time' && !$('time').value) {
+    message = 'Choose a timestamp for future-observation comparison.';
+  }
+  $('validation-note').textContent = message;
+  $('validation-note').hidden = !message;
+  const valid = schemaReady && !!$('target').value && !message;
+  $('run').disabled = busy || !valid;
+  return valid;
+}
+
+function setBusy(value) {
+  busy = value;
+  $('new-audit').disabled = busy;
+  $('config-form').setAttribute('aria-busy', String(busy));
+  $('config-form').querySelectorAll('input, select, #use-demo').forEach(el => { el.disabled = busy; });
+  $('config-dialog').querySelector('[data-close]').disabled = busy;
+  $('run-label').textContent = busy ? 'Running audit…' : 'Run audit';
+  $('engine-status').textContent = busy ? 'Audit in progress' : 'Audit engine ready';
+  validateConfiguration();
+}
+
+async function run(data, name, isDemo, destination = 'overview') {
+  if (busy) return;
+  setBusy(true);
+  try {
+    const next = await request('/api/audit', data);
+    report = next;
+    currentName = name;
+    auditCounter++;
+    $('audit-id').textContent = `${isDemo ? 'DEMO' : 'RUN'}-${String(auditCounter).padStart(3, '0')}`;
+    $('nav-count').textContent = report.findings.filter(f => f.severity !== 'clear').length;
+    $('export').disabled = false;
+    selected = report.findings[0].id;
+    filter = 'all';
+    const wasDialogOpen = $('config-dialog').open;
+    if (wasDialogOpen) $('config-dialog').close();
+    notify(isDemo ? 'Synthetic EEG-style demo · calculated live. No real patient data.' : `Audit complete · ${fmt(report.schema.rows)} rows · no external AI API calls.`);
+    show(destination);
+    if (wasDialogOpen) $('main').focus({preventScroll: true});
+  } catch (error) {
+    if ($('config-dialog').open) {
+      $('form-error').textContent = error.message;
+      $('form-error').hidden = false;
+    } else {
+      notify(error.message, true);
+      $('overview-content').className = 'loading-state';
+      $('overview-content').textContent = 'Audit unavailable. Select New audit to retry.';
+      show('overview');
+    }
+  } finally {
+    setBusy(false);
+  }
+}
+
+function options(columns, defaults = {}) {
+  for (const key of roleKeys) {
+    const el = $(key);
+    el.replaceChildren();
+    if (key !== 'target') el.add(new Option('None', ''));
+    for (const col of columns) el.add(new Option(col, col));
+    el.value = defaults[key] ?? (key === 'target' ? columns.at(-1) : '');
+  }
+}
+
+function useDemo() {
+  if (busy) return;
+  uploadGeneration++;
+  pendingFile = null;
+  schemaReady = true;
+  $('file').value = '';
+  $('file-label').textContent = 'Select a CSV file';
+  $('schema-status').textContent = 'Included synthetic EEG-style dataset selected.';
+  options(demoColumns, {target: 'label', group: 'subject_id'});
+  $('strategy').value = 'group';
+  $('form-error').hidden = true;
+  validateConfiguration();
+}
+
+$('new-audit').addEventListener('click', () => {
+  useDemo();
+  $('config-dialog').showModal();
+});
+$('use-demo').addEventListener('click', useDemo);
+$('config-dialog').addEventListener('cancel', event => {
+  if (busy) event.preventDefault();
+});
+$('config-dialog').addEventListener('close', () => { uploadGeneration++; });
+for (const key of [...roleKeys, 'strategy']) $(key).addEventListener('change', validateConfiguration);
+
+$('file').addEventListener('change', async () => {
+  const file = $('file').files[0];
+  if (!file || busy) return;
+  const generation = ++uploadGeneration;
+  pendingFile = null;
+  schemaReady = false;
+  validateConfiguration();
+  $('form-error').hidden = true;
+  $('file-label').textContent = file.name;
+  $('schema-status').textContent = 'Reading column schema…';
+  try {
+    if (file.size > 8 * 1024 * 1024) throw new Error('File exceeds the 8 MiB limit.');
+    const form = new FormData();
+    form.append('file', file);
+    const schema = await request('/api/schema', form);
+    if (generation !== uploadGeneration) return;
+    pendingFile = file;
+    schemaReady = true;
+    const columns = schema.columns.map(column => column.name);
+    const group = columns.find(name => /^(subject|patient|user|group|device|entity)_?id$/i.test(name)) || '';
+    const target = columns.find(name => /^(label|target|class|outcome)$/i.test(name)) || columns.at(-1);
+    options(columns, {target, group});
+    $('strategy').value = group ? 'group' : 'duplicate';
+    $('schema-status').textContent = `${fmt(schema.rows)} rows · ${columns.length} columns. Confirm the roles below.`;
+  } catch (error) {
+    if (generation !== uploadGeneration) return;
+    $('schema-status').textContent = 'Could not read this file.';
+    $('form-error').textContent = error.message;
+    $('form-error').hidden = false;
+  } finally {
+    if (generation === uploadGeneration) validateConfiguration();
+  }
+});
+$('config-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (busy || !validateConfiguration()) return;
+  $('form-error').hidden = true;
+  await run(formData(), pendingFile ? pendingFile.name : 'synthetic-eeg.csv', !pendingFile);
+});
 $('export').addEventListener('click',()=>{if(!report)return;const output={product:'SplitReplay',dataset:currentName,exported_at:new Date().toISOString(),...report};const url=URL.createObjectURL(new Blob([JSON.stringify(output,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='splitreplay-audit.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 for(const id of ['guide','help'])$(id).addEventListener('click',()=>$('method-dialog').showModal());
-document.addEventListener('click',async e=>{const btn=e.target.closest('button[data-view],button[data-go],button[data-finding],button[data-filter],button[data-close],#copy-code');if(!btn)return;if(btn.dataset.close){$(btn.dataset.close).close();uploadGeneration++;}else if(btn.dataset.view||btn.dataset.go){show(btn.dataset.view||btn.dataset.go);}else if(btn.dataset.finding){selected=btn.dataset.finding;filter='all';show('findings');}else if(btn.dataset.filter){filter=btn.dataset.filter;show('findings');}else if(btn.id==='copy-code'){try{await navigator.clipboard.writeText($('code-snippet').textContent);btn.textContent='Copied';}catch{btn.textContent='Select and copy the snippet';}}});
-window.addEventListener('hashchange',()=>show(location.hash.slice(1)));initIcons();useDemo();run(formData(),'synthetic-eeg.csv',true);
+document.addEventListener('click', async event => {
+  const button = event.target.closest('button[data-view],button[data-go],button[data-finding],button[data-filter],button[data-close],#copy-code');
+  if (!button) return;
+  if (button.dataset.close) {
+    if (button.dataset.close !== 'config-dialog' || !busy) $(button.dataset.close).close();
+  } else if (button.dataset.view || button.dataset.go) {
+    show(button.dataset.view || button.dataset.go);
+    if (button.dataset.go) $('main').focus({preventScroll: true});
+  } else if (button.dataset.finding) {
+    selected = button.dataset.finding;
+    if (currentView !== 'findings') filter = 'all';
+    show('findings');
+    const detail = document.querySelector('#findings .detail h2');
+    if (detail) { detail.tabIndex = -1; detail.focus({preventScroll: true}); }
+  } else if (button.dataset.filter) {
+    filter = button.dataset.filter;
+    show('findings');
+    document.querySelector(`#findings button[data-filter="${filter}"]`)?.focus({preventScroll: true});
+  } else if (button.id === 'copy-code') {
+    try {
+      await navigator.clipboard.writeText($('code-snippet').textContent);
+      button.textContent = 'Copied';
+    } catch { button.textContent = 'Select and copy the snippet'; }
+  }
+});
+window.addEventListener('hashchange', () => {
+  // The skip link is a real document anchor, not a workspace route.
+  if (location.hash !== '#main') show(location.hash.slice(1));
+});
+initIcons();
+useDemo();
+run(formData(), 'synthetic-eeg.csv', true, location.hash.slice(1));
