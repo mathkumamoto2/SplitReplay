@@ -6,7 +6,9 @@ import json
 import os
 import re
 import sys
+from math import isclose
 from pathlib import Path
+from statistics import mean, stdev
 from urllib.parse import urlsplit
 
 import httpx
@@ -17,6 +19,30 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from app.main import app
 from app.middleware import MAX_REQUEST_BYTES
+
+
+def check_repeated_report(report: dict, seed: int) -> None:
+    """Recompute descriptive statistics from the synthetic demo's actual runs."""
+    repeated = report['repeated']
+    assert report['config']['repeats'] == repeated['requested'] == repeated['completed'] == 3
+    assert repeated['skipped'] == []
+    assert repeated['class_count'] == 2
+    assert repeated['fixed_original'] is False
+    assert [run['seed'] for run in repeated['runs']] == [(seed + i) % (2**32) for i in range(3)]
+    for side in ('original', 'alternative'):
+        for run in repeated['runs']:
+            scores = run[side]
+            assert scores['train_class_count'] == scores['test_class_count'] == 2
+            assert scores['train_rows'] + scores['test_rows'] == report['schema']['rows']
+        for metric in ('accuracy', 'balanced_accuracy', 'macro_f1'):
+            values = [run[side][metric] for run in repeated['runs']]
+            assert all(0 <= value <= 1 for value in values)
+            assert report[side][metric] == values[0]
+            expected = {'mean': mean(values), 'sample_sd': stdev(values),
+                        'min': min(values), 'max': max(values)}
+            actual = repeated['summary'][side][metric]
+            assert all(isclose(actual[key], value, rel_tol=1e-12, abs_tol=1e-12)
+                       for key, value in expected.items()), (side, metric, actual, expected)
 
 
 def check_http(base_url: str) -> bytes:
@@ -49,9 +75,19 @@ def check_http(base_url: str) -> bytes:
         })
         joint.raise_for_status()
         alternative = joint.json()['alternative']
+        assert 'repeated' not in joint.json()
         assert alternative['evidence']['group_overlap'] == 0
         assert alternative['evidence']['duplicate_patterns'] == 0
         assert alternative['partition']['component_count'] == 48
+        repeated = client.post('/api/audit', files=files, data={
+            'target': 'label', 'group': 'subject_id', 'strategy': 'joint', 'repeats': 3,
+        }, timeout=90)
+        repeated.raise_for_status()
+        check_repeated_report(repeated.json(), seed=42)
+        assert repeated.headers['cache-control'] == 'no-store'
+        for invalid in ({'repeats': 2}, {'repeats': 6}, {'strategy': 'time', 'repeats': 3}):
+            rejected = client.post('/api/audit', files=files, data=invalid)
+            assert rejected.status_code == 422, rejected.text
         bad = client.post('/api/schema', files={'file': ('bad.csv', b'a,b\n1,2', 'text/csv')})
         assert bad.status_code == 422
         # Iterable content exercises a real chunked HTTP upload without Content-Length.
@@ -117,6 +153,7 @@ def check_workspace(page: Page, sample_csv: bytes, out: Path) -> None:
     assert 'GroupShuffleSplit' in page.locator('#code-snippet').inner_text()
     assert page.get_by_role('heading', name='Class coverage').is_visible()
     assert page.get_by_role('heading', name='Preprocessing diagnostics').is_visible()
+    expect(page.get_by_role('heading', name='Repeated holdouts')).to_have_count(0)
     page.evaluate('window.scrollTo(0, 0)')
     page.screenshot(path=str(out/'splitreplay-evaluation.png'),full_page=True)
     page.get_by_role('button',name='Dataset',exact=True).click()
@@ -144,8 +181,21 @@ def check_workspace(page: Page, sample_csv: bytes, out: Path) -> None:
     expect(page.locator('#run')).to_be_disabled()
     page.locator('#group').select_option('subject_id')
     expect(page.locator('#run')).to_be_enabled()
+    page.locator('#repeats').select_option('3')
+    page.locator('#strategy').select_option('time')
+    # A column is selected solely to test the incompatible configuration, not to run a time audit.
+    page.locator('#time').select_option('delta')
+    expect(page.locator('#run')).to_be_disabled()
+    expect(page.locator('#validation-note')).to_contain_text('requires one evaluation')
+    page.locator('#repeats').select_option('1')
+    expect(page.locator('#run')).to_be_enabled()
+    page.locator('#time').select_option('')
+    page.locator('#strategy').select_option('joint')
+    page.locator('#repeats').select_option('3')
+    page.locator('#seed').fill(str(2**32 - 1))
+    expect(page.locator('#run')).to_be_enabled()
     page.get_by_role('button',name='Run audit').click()
-    expect(page.locator('#audit-id')).to_have_text(re.compile(r'^RUN-\d+$'), timeout=30_000)
+    expect(page.locator('#audit-id')).to_have_text(re.compile(r'^RUN-\d+$'), timeout=90_000)
     expect(page.locator('#notice-text')).to_contain_text('Audit complete')
     page.get_by_role('button', name='Export report').click()
     dialog = page.get_by_role('dialog', name='Choose report scope')
@@ -164,6 +214,7 @@ def check_workspace(page: Page, sample_csv: bytes, out: Path) -> None:
     assert downloaded['dataset']=='sample.csv' and downloaded['alternative']['evidence']['group_overlap']==0
     assert downloaded['alternative']['evidence']['duplicate_patterns'] == 0
     assert downloaded['alternative']['partition']['component_count'] == 48
+    check_repeated_report(downloaded, seed=2**32 - 1)
     page.get_by_role('button', name='Export report').click()
     with page.expect_download() as d:
         dialog.get_by_role('button', name='Download aggregate JSON').click()
@@ -173,6 +224,11 @@ def check_workspace(page: Page, sample_csv: bytes, out: Path) -> None:
     assert aggregate['alternative']['accuracy'] == downloaded['alternative']['accuracy']
     assert aggregate['alternative']['partition']['component_count'] == 48
     assert aggregate['config']['strategy'] == 'joint'
+    assert aggregate['config']['repeats'] == 3
+    assert aggregate['repeated']['summary'] == downloaded['repeated']['summary']
+    assert aggregate['repeated']['completed'] == 3
+    assert aggregate['repeated']['skipped_count'] == 0
+    assert 'runs' not in aggregate['repeated'] and 'skipped' not in aggregate['repeated']
     assert 'dataset' not in aggregate and 'columns' not in aggregate['schema']
     assert 'target' not in aggregate['config'] and 'group' not in aggregate['config']
     assert 'group_examples' not in aggregate['original']['evidence']
@@ -184,6 +240,14 @@ def check_workspace(page: Page, sample_csv: bytes, out: Path) -> None:
     page.get_by_role('button', name='Evaluation', exact=True).click()
     expect(page.get_by_role('heading', name='Joint holdout boundary')).to_be_visible()
     expect(page.locator('#code-snippet')).to_contain_text('joint_holdout')
+    panel = page.locator('section.panel').filter(has=page.get_by_role('heading', name='Repeated holdouts'))
+    expect(panel).to_be_visible()
+    expect(panel).to_contain_text('3 / 3 paired evaluations completed')
+    expect(panel).to_contain_text('Completed seeds: 4294967295, 0, 1.')
+    expect(panel).to_contain_text('not confidence intervals')
+    expect(panel.locator('tbody tr')).to_have_count(6)
+    expect(panel.get_by_role('columnheader', name='Sample SD')).to_be_visible()
+    page.screenshot(path=str(out/'splitreplay-repeated.png'), full_page=True)
     page.get_by_role('button', name='Overview', exact=True).click()
     page.set_viewport_size({'width':390,'height':844})
     page.screenshot(path=str(out/'splitreplay-mobile.png'),full_page=True)
