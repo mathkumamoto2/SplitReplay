@@ -13,14 +13,15 @@ Data scientists, ML researchers, students and reviewers. Start with the syntheti
 
 ## Acceptance criteria
 - Default demo computes results rather than displaying fixed values.
-- Group-disjoint, fingerprint-disjoint and chronological split modes enforce their chosen constraints, and other constraints remain visible.
+- Group-disjoint, fingerprint-disjoint, chronological and joint entity/fingerprint split modes enforce their chosen constraints, and residual risks remain visible.
 - Cross-split overlap reports observed counts; target proxy results are heuristic, not proof.
 - Train-only fit of imputers and categorical encoder, identical estimator family, report with configuration and sample counts.
-- Uploaded data is not sent to an external AI provider; only transient processing, no database. Uploaded group IDs can appear in the downloaded report; treat it as sensitive.
+- Optional repeated holdouts report descriptive variability and skipped seeds; they do not provide confidence intervals.
+- Uploaded data is processed transiently by the app server; no database or external AI provider is used. Full reports can contain identifiers; aggregate reports omit selected details but are not guaranteed anonymous.
 - Accessible downloadable build, readable English README, reproducible screenshots and recorded walkthrough for judging.
 
 ## Out of scope for v0.1
-Regression, user-provided model code, notebook AST audit, near-duplicate detection, automatic multi-constraint splitting, model selection, repeated cross-validation and optional LLM-generated summaries. The included advisor is a deterministic recommendation engine; it does not call an LLM. Public deployment requires abuse controls, security review and hosted smoke tests.
+Regression, user-provided model code, notebook AST audit, near-duplicate detection, general-purpose multi-constraint splitting beyond the implemented entity/fingerprint joint holdout, model selection, k-fold cross-validation and optional LLM-generated summaries. The included advisor is a deterministic recommendation engine; it does not call an LLM. Public deployment requires abuse controls, security review and hosted smoke tests.
 
 ## Scientific limits
 The alternative changes the test set, so a performance gap is descriptive, not a causal leakage estimate. Group overlap matters for unseen-group deployment, not every learning task. Fingerprint overlap may be legitimate repetition. Column associations cannot establish prediction-time availability. Full-dataset target proxy review is exploratory, not a training-time selection step. Repeat independent evaluation before scientific claims.
