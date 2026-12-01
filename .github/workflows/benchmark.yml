@@ -1,0 +1,46 @@
+name: Leakage benchmark
+on:
+  pull_request:
+    paths:
+      - 'scripts/benchmark.py'
+      - 'app/**'
+      - '.github/workflows/benchmark.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Evaluate public and controlled datasets
+        run: python -m scripts.benchmark --extended --out benchmark-output
+      - name: Summarize measured results
+        if: always()
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import pandas as pd
+          p = Path("benchmark-output/results.csv")
+          if p.exists():
+              r = pd.read_csv(p)
+              print(r.groupby("case")[["original_accuracy","alternative_accuracy","original_balanced_accuracy","alternative_balanced_accuracy","original_duplicate_test_rows","alternative_duplicate_test_rows","original_group_overlap","alternative_group_overlap","original_time_violations","alternative_time_violations","elapsed_seconds"]].mean().to_string())
+              print(Path("benchmark-output/manifest.json").read_text())
+              c = pd.read_csv("benchmark-output/checks.csv")
+              print(c.groupby("check")["pass"].agg(["sum","count"]).to_string())
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: leakage-benchmark-results
+          path: |
+            benchmark-output/results.csv
+            benchmark-output/checks.csv
+            benchmark-output/manifest.json
+          retention-days: 14
